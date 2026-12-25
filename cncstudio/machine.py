@@ -1,0 +1,533 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Positions, Set up (jog, zero, probe, relief) and Machine modes."""
+from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtGui import QFontDatabase
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
+                               QLabel, QProgressBar, QSpinBox, QTabWidget,
+                               QWidget)
+
+import Utils
+from CNC import CNC, WCS
+
+from . import theme
+from .i18n import N, T
+from .widgets import Panel, button, card, expand, label, number, row, rule
+
+
+class Positions(QWidget):
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(2)
+        big = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self.work, self.mach, self.zero = {}, {}, []
+        for k, a in enumerate("xyz"):
+            name = label(a.upper(), h=1, wrap=False)
+            w = QLabel("0.000")
+            w.setFont(big)
+            w.setObjectName("dro")
+            w.setAlignment(Qt.AlignmentFlag.AlignRight)
+            m = label("", soft=True, wrap=False)
+            m.setAlignment(Qt.AlignmentFlag.AlignRight)
+            z = button(T("Zéro", "Zero"), lambda a=a: engine.setZero(a),
+                       tip=T(f"Mettre {a.upper()} à zéro ici",
+                             f"Set {a.upper()} to zero here"))
+            grid.addWidget(name, 2 * k, 0, 2, 1)
+            grid.addWidget(w, 2 * k, 1)
+            grid.addWidget(m, 2 * k + 1, 1)
+            grid.addWidget(z, 2 * k, 2, 2, 1)
+            grid.setRowMinimumHeight(2 * k + 1, 20)
+            self.work[a], self.mach[a] = w, m
+            self.zero.append(z)
+        grid.setColumnStretch(1, 1)
+        engine.sig.state.connect(self.show_)
+        engine.sig.running.connect(lambda _r: self.show_())
+        self.show_()
+
+    def show_(self):
+        ok = self.engine.connected()
+        c = theme.colors
+        for a in "xyz":
+            w = self.work[a]
+            w.setText(f"{CNC.vars['w' + a]:.3f}" if ok else "–")
+            w.setStyleSheet(f"font-size: 30px; font-weight: 700; color: "
+                            f"{c['text'] if ok else c['soft']};")
+            self.mach[a].setText(T("machine ", "machine ")
+                                 + f"{CNC.vars['m' + a]:.3f}" if ok else "")
+        for z in self.zero:
+            z.setEnabled(self.engine.free()
+                         and self.engine.hwState() == "Idle")
+
+
+class Jog(QWidget):
+    """Buttons and keys. Held in continuous mode, short moves follow each
+    other: if the window stops responding, the machine stops by itself."""
+    SLICE = 0.1  # s of move sent at a time
+    KEYS = {Qt.Key.Key_Left: (-1, 0, 0), Qt.Key.Key_Right: (1, 0, 0),
+            Qt.Key.Key_Down: (0, -1, 0), Qt.Key.Key_Up: (0, 1, 0),
+            Qt.Key.Key_PageUp: (0, 0, 1), Qt.Key.Key_PageDown: (0, 0, -1)}
+
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        self.held = None
+        self.key = None
+        grid = QGridLayout(self)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setSpacing(6)
+        self.buttons = []
+        for text, r, c, d in (
+                ("↖", 0, 0, (-1, 1, 0)), ("Y+", 0, 1, (0, 1, 0)),
+                ("↗", 0, 2, (1, 1, 0)), ("X−", 1, 0, (-1, 0, 0)),
+                ("X+", 1, 2, (1, 0, 0)), ("↙", 2, 0, (-1, -1, 0)),
+                ("Y−", 2, 1, (0, -1, 0)), ("↘", 2, 2, (1, -1, 0)),
+                ("Z+", 0, 4, (0, 0, 1)), ("Z−", 2, 4, (0, 0, -1))):
+            b = expand(button(text, name="jog"))
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.pressed.connect(lambda d=d: self.press(d))
+            b.released.connect(self.release)
+            grid.addWidget(b, r, c)
+            self.buttons.append(b)
+        stop = expand(button("■", self.halt, name="jog", tip=T(
+            "Arrêter le déplacement", "Stop the move")))
+        grid.addWidget(stop, 1, 1)
+        grid.setColumnMinimumWidth(3, 14)
+        self.step = None
+        self.steps = QButtonGroup(self)
+        line = []
+        for v, text in ((0.01, "0,01"), (0.1, "0,1"), (1.0, "1"),
+                        (10.0, "10"), (None, T("Continu", "Hold"))):
+            b = expand(button(text if T("fr", "en") == "fr"
+                              else text.replace(",", "."), name="jog",
+                              checkable=True))
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda _c, v=v: self.setStep(v))
+            self.steps.addButton(b)
+            line.append(b)
+            if v == 1.0:
+                b.setChecked(True)
+                self.step = v
+        grid.addWidget(row(*line, spacing=6), 3, 0, 1, 5)
+        self.feedXY = number(Utils.getFloat("Studio", "jogxy", 1000), 1,
+                             20000, 0, 100, " mm/min")
+        self.feedZ = number(Utils.getFloat("Studio", "jogz", 300), 1, 10000,
+                            0, 50, " mm/min")
+        for w, key in ((self.feedXY, "jogxy"), (self.feedZ, "jogz")):
+            w.valueChanged.connect(
+                lambda v, key=key: Utils.setStr("Studio", key, str(v)))
+        grid.addWidget(row(label("X/Y", True, wrap=False), (self.feedXY, 1),
+                           label("Z", True, wrap=False), (self.feedZ, 1)),
+                       4, 0, 1, 5)
+        self.keys = button(T("Clavier : flèches, Page préc./suiv.",
+                             "Keyboard: arrows, Page Up/Down"),
+                           checkable=True)
+        self.keys.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        grid.addWidget(self.keys, 5, 0, 1, 5)
+        self.timer = QTimer(self)
+        self.timer.setInterval(int(self.SLICE * 1000))
+        self.timer.timeout.connect(self.slice)
+        engine.sig.state.connect(self.update_)
+        engine.sig.running.connect(lambda _r: self.update_())
+        app = QApplication.instance()
+        app.installEventFilter(self)
+        app.applicationStateChanged.connect(
+            lambda s: s != Qt.ApplicationState.ApplicationActive
+            and self.release(force=True))
+        self.update_()
+
+    def allowed(self):
+        e = self.engine
+        return e.connected() and e.hwState() in ("Idle", "Jog", "Tool") and (
+            not e.running or e._toolChange)
+
+    def update_(self):
+        ok = self.allowed()
+        for b in self.buttons:
+            b.setEnabled(ok)
+        self.keys.setEnabled(ok)
+        if not ok:
+            self.release(force=True)
+
+    def setStep(self, v):
+        self.step = v
+
+    def move(self, d, dist):
+        feed = self.feedZ.value() if d[2] else self.feedXY.value()
+        Utils.setStr("Control", "jograte", str(feed))
+        self.engine.mcontrol.jog("".join(
+            f"{a}{v * dist:.4f}" for a, v in zip("XYZ", d) if v))
+
+    def press(self, d):
+        if not self.allowed():
+            return
+        if self.step is not None:
+            self.move(d, self.step)
+            return
+        if self.engine.mcontrol.jogStop is None:
+            self.engine.setStatus(T(
+                "Le déplacement continu n'est pas possible avec ce "
+                "contrôleur.", "Continuous moves are not possible with this "
+                "controller."))
+            return
+        self.held = d
+        self.slice()
+        self.slice()
+        self.timer.start()
+
+    def slice(self):
+        if self.held is None:
+            return
+        # No more than two moves waiting to be accepted
+        if len(self.engine.sline) + self.engine.queue.qsize() > 2:
+            return
+        d = self.held
+        feed = self.feedZ.value() if d[2] else self.feedXY.value()
+        n = sum(abs(v) for v in d) ** 0.5
+        self.move(d, feed / 60 * self.SLICE * 1.05 / n)
+
+    def release(self, force=False):
+        if self.held is None:
+            return
+        self.held = None
+        self.timer.stop()
+        self.halt()
+
+    def halt(self):
+        self.held = None
+        self.timer.stop()
+        e = self.engine
+        if e.connected() and not e.running and e.mcontrol.jogStop:
+            e.emptyQueue()
+            e.mcontrol.jogStop()
+            # again once the moves already sent are planned
+            for ms in (60, 160):
+                QTimer.singleShot(ms, self.again)
+
+    def again(self):
+        e = self.engine
+        # whatever the state shown, it may be late
+        if self.held is None and e.connected() and not e.running:
+            e.mcontrol.jogStop()
+
+    def eventFilter(self, obj, ev):
+        t = ev.type()
+        if t not in (QEvent.Type.KeyPress, QEvent.Type.KeyRelease) \
+                or not self.keys.isChecked() or not self.isVisible():
+            return False
+        if ev.key() not in self.KEYS or not isinstance(obj, QWidget) \
+                or QApplication.activeModalWidget():
+            return False
+        if ev.isAutoRepeat():
+            return True
+        if t == QEvent.Type.KeyPress:
+            if self.key is None:
+                self.key = ev.key()
+                self.press(self.KEYS[ev.key()])
+        elif ev.key() == self.key:
+            self.key = None
+            self.release()
+        return True
+
+
+class Setup(QTabWidget):
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        self.addTab(self.movePage(), T("Déplacer", "Move"))
+        self.addTab(self.probePage(), T("Palper Z", "Probe Z"))
+        self.addTab(self.mapPage(), T("Relief", "Relief"))
+        engine.sig.state.connect(self.update_)
+        engine.sig.running.connect(lambda _r: self.update_())
+        engine.sig.probe.connect(self.showMap)
+        engine.sig.program.connect(self.showMap)
+        self.update_()
+        self.showMap()
+
+    def movePage(self):
+        p = Panel()
+        self.jog = p.add(Jog(self.engine))
+        p.add(rule())
+        e = self.engine
+        self.xy = button(T("Zéro X et Y", "Zero X and Y"),
+                         lambda: e.setZero("xy"))
+        self.goto = button(T("Aller à X0 Y0", "Go to X0 Y0"), self.goZero,
+                           tip=T("Monte d'abord à la hauteur de sécurité",
+                                 "Goes up to the safe height first"))
+        self.home = button(T("Origine machine", "Home"), e.home, icon="home")
+        self.outline = button(T("Faire le tour", "Trace the outline"),
+                              self.trace, tip=T(
+            "Parcourt l'encombrement à la hauteur de sécurité",
+            "Goes around the program at the safe height"))
+        p.add(row((expand(self.xy), 1), (expand(self.goto), 1)))
+        p.add(row((expand(self.home), 1), (expand(self.outline), 1)))
+        p.end()
+        return p
+
+    def probePage(self):
+        p = Panel()
+        p.add(label(T("Zéro Z avec un palpeur", "Z zero with a touch plate"),
+                    h=1))
+        p.add(label(T("Placez le palpeur sous l'outil, à moins de la distance "
+                      "indiquée.", "Put the plate under the tool, within the "
+                      "distance below."), soft=True))
+        self.plate = number(Utils.getFloat("Studio", "plate", 10.0), 0, 100)
+        self.dist = number(Utils.getFloat("Studio", "probedist", 20.0), 1,
+                           150, 1)
+        self.pfeed = number(Utils.getFloat("Studio", "probefeed", 50.0), 1,
+                            1000, 0, 10, " mm/min")
+        self.back = number(5, 0.5, 50, 1)
+        for text, w, key in (
+                (T("Épaisseur du palpeur", "Plate thickness"), self.plate,
+                 "plate"),
+                (T("Descente maximale", "Furthest down"), self.dist,
+                 "probedist"),
+                (T("Vitesse", "Speed"), self.pfeed, "probefeed"),
+                (T("Remontée après contact", "Up after the contact"),
+                 self.back, "probeback")):
+            w.valueChanged.connect(
+                lambda v, key=key: Utils.setStr("Studio", key, str(v)))
+            p.add(row((label(text), 1), w))
+        self.contact = label()
+        self.tested = False
+        p.add(card(label(T("Test du palpeur", "Plate test"), h=2),
+                   label(T("Touchez l'outil avec le palpeur : le contact doit "
+                           "s'afficher ici avant de palper.",
+                           "Touch the tool with the plate: the contact must "
+                           "show here before probing."), soft=True),
+                   self.contact))
+        self.probe = p.add(button(T("Palper", "Probe"), self.probeZ,
+                                  primary=True))
+        p.end()
+        return p
+
+    def mapPage(self):
+        p = Panel()
+        p.add(label(T("Relief de la surface", "Surface relief"), h=1))
+        p.add(label(T("Mesure la hauteur en plusieurs points. Le programme "
+                      "suivra ensuite le relief.",
+                      "Measures the height at several points. The program "
+                      "then follows the relief."), soft=True))
+        self.area = p.add(label())
+        self.nx, self.ny = QSpinBox(), QSpinBox()
+        for w, v in ((self.nx, 5), (self.ny, 5)):
+            w.setRange(2, 50)
+            w.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+            w.setValue(v)
+            w.valueChanged.connect(lambda _v: self.showMap())
+        p.add(row((label(T("Points en X et Y", "Points in X and Y")), 1),
+                  self.nx, self.ny))
+        self.up = number(1.0, 0.2, 20, 1, 0.5)
+        self.down = number(1.0, 0.1, 10, 1, 0.5)
+        p.add(row((label(T("Hauteur entre les points",
+                           "Height between points")), 1), self.up))
+        p.add(row((label(T("Descente sous le zéro", "Down below zero")), 1),
+                  self.down))
+        self.scan = button(T("Mesurer", "Measure"), self.runMap, primary=True)
+        self.forget = button(T("Effacer", "Clear"), self.clearMap)
+        p.add(row(self.scan, self.forget, None))
+        self.bar = p.add(QProgressBar())
+        self.bar.setTextVisible(False)
+        self.result = p.add(label())
+        p.end()
+        return p
+
+    # --- actions
+    def ready(self):
+        e = self.engine
+        return e.free() and e.hwState() == "Idle"
+
+    def goZero(self):
+        e = self.engine
+        if CNC.vars["wz"] < CNC.vars["safe"]:
+            e.sendGCode(f"G90G21G0Z{CNC.vars['safe']:g}")
+        e.sendGCode("G90G21G0X0Y0")
+
+    def trace(self):
+        box = self.engine.path.cutBounds()
+        if not box:
+            return
+        (x0, y0, _z), (x1, y1, _t) = box
+        self.engine.job = "trace"
+        lines = ["G90G21"]
+        if CNC.vars["wz"] < CNC.vars["safe"]:
+            lines.append(f"G0Z{CNC.vars['safe']:g}")
+        lines += [f"G0X{x:.3f}Y{y:.3f}" for x, y in (
+            (x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
+        self.engine.submit(lines, job=True)
+
+    def probeZ(self):
+        self.engine.probeZ(self.plate.value(), self.dist.value(),
+                           self.pfeed.value(), self.back.value())
+
+    def runMap(self):
+        box = self.engine.path.cutBounds()
+        g = self.engine.gcode.probe
+        g.clear()
+        g.xmin, g.xmax = float(box[0][0]), float(box[1][0])
+        g.ymin, g.ymax = float(box[0][1]), float(box[1][1])
+        g.xn, g.yn = self.nx.value(), self.ny.value()
+        g.zmin, g.zmax = -self.down.value(), self.up.value()
+        g.xstep()
+        g.ystep()
+        CNC.vars["prbfeed"] = self.pfeed.value()
+        CNC.vars["prbcmd"] = "G38.2"
+        self.engine.scanMap()
+
+    def clearMap(self):
+        self.engine.gcode.probe.clear()
+        self.engine.sig.probe.emit()
+
+    # --- display
+    def update_(self):
+        ok = self.ready()
+        contact = "P" in str(CNC.vars.get("pins", ""))
+        for b in (self.xy, self.goto, self.home):
+            b.setEnabled(ok)
+        alarm = self.engine.connected() and self.engine.hwState() in (
+            "Alarm", "ALARM")
+        self.home.setEnabled(ok or alarm)
+        box = self.engine.path.cutBounds()
+        self.outline.setEnabled(ok and box is not None)
+        if contact:
+            self.tested = True
+        if not self.engine.connected():
+            self.tested = False
+        c = theme.colors
+        self.contact.setText(
+            T("Contact détecté", "Contact") if contact else
+            T("Palpeur vérifié", "Plate checked") if self.tested else
+            T("Aucun contact", "No contact"))
+        self.contact.setStyleSheet("font-weight: 700; color: "
+                                   + (c["good"] if contact or self.tested
+                                      else c["soft"]))
+        self.probe.setEnabled(ok and self.tested and not contact)
+        self.scan.setEnabled(ok and self.tested and not contact
+                             and box is not None)
+
+    def showMap(self):
+        g = self.engine.gcode.probe
+        box = self.engine.path.cutBounds()
+        if box:
+            d = box[1] - box[0]
+            self.area.setText(N(T(
+                f"Zone du programme : {d[0]:.1f} × {d[1]:.1f} mm",
+                f"Area of the program: {d[0]:.1f} × {d[1]:.1f} mm")))
+        else:
+            self.area.setText(T("Ouvrez d'abord un programme.",
+                                "Open a program first."))
+        n, total = len(g.points), self.nx.value() * self.ny.value()
+        if g.points:
+            total = g.xn * g.yn
+        self.bar.setMaximum(total)
+        self.bar.setValue(n)
+        self.forget.setEnabled(n > 0 and not self.engine.running)
+        if n == 0:
+            self.result.setText(T(f"{total} points à mesurer. Testez d'abord "
+                                  "le palpeur (onglet Palper Z).",
+                                  f"{total} points to measure. Test the plate "
+                                  "first (Probe Z tab)."))
+        elif n < total:
+            self.result.setText(f"{n} / {total}")
+        else:
+            z = [p[2] for p in g.points]
+            self.result.setText(N(T(
+                f"Relief actif : écart de {max(z) - min(z):.2f} mm entre le "
+                "point le plus haut et le plus bas. Le programme le suivra.",
+                f"Relief in use: {max(z) - min(z):.2f} mm between the highest "
+                "and the lowest point. The program will follow it.")))
+
+
+class Machining(Panel):
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        self.title = self.add(label(h=1))
+        self.bar = self.add(QProgressBar())
+        self.bar.setTextVisible(False)
+        self.time = self.add(label(soft=True))
+        self.line = label(wrap=True)
+        self.line.setFont(QFontDatabase.systemFont(
+            QFontDatabase.SystemFont.FixedFont))
+        self.add(self.line)
+        self.add(rule())
+        self.value = {}
+        for kind, text, steps in (
+                ("Feed", T("Avance", "Feed"), (-10, -1, 1, 10)),
+                ("Spindle", T("Broche", "Spindle"), (-10, -1, 1, 10))):
+            v = label("100 %", h=2, wrap=False)
+            now = label("", soft=True, wrap=False)
+            self.value[kind] = v, now
+            bs = [expand(button(f"{s:+d}".replace("-", "−"), name="jog",
+                                slot=lambda k=kind, s=s: self.change(k, s)))
+                  for s in steps]
+            bs.append(expand(button("100", name="jog",
+                                    slot=lambda k=kind: self.change(k, 0))))
+            self.add(row((label(text, h=2), 1), now, v))
+            self.add(row(*bs, spacing=6))
+        v = label("100 %", h=2, wrap=False)
+        self.value["Rapid"] = v, label()
+        self.add(row((label(T("Déplacements rapides", "Rapid moves"), h=2),
+                      1), v))
+        self.add(row(*[expand(button(f"{p} %", name="jog", slot=lambda p=p:
+                       engine.setOverride("Rapid", p)))
+                       for p in (25, 50, 100)], spacing=6))
+        self.end()
+        engine.sig.state.connect(self.show_)
+        engine.sig.program.connect(self.show_)
+        engine.sig.progress.connect(lambda *_a: self.show_())
+        engine.sig.running.connect(lambda _r: self.show_())
+        self.last = ""
+        self.show_()
+
+    def change(self, kind, step):
+        now = CNC.vars["_Ov" + kind]
+        self.engine.setOverride(kind, 100 if step == 0 else now + step)
+        self.show_()
+
+    def show_(self):
+        e = self.engine
+        from .prepare import minutes
+        if e.running and e.job == "program":
+            total = max(e.total, 1)
+            done = min(e._acked / total, 1.0)
+            s = int(e.elapsed())
+            left = int(s / done - s) if done > 0.02 else None
+            self.title.setText(T(f"{done:.0%} effectué".replace("%", " %"),
+                                 f"{done:.0%} done"))
+            self.bar.setMaximum(1000)
+            self.bar.setValue(int(done * 1000))
+            text = T(f"Depuis {clock(s)}", f"For {clock(s)}")
+            if left is not None:
+                text += T(f", reste environ {clock(left)}",
+                          f", about {clock(left)} left")
+            self.time.setText(text)
+            cur = e.current()
+            if cur:
+                b, ln = cur
+                self.line.setText(T("Ligne ", "Line ") + f"{e._acked} : "
+                                  + str(e.gcode.blocks[b][ln]))
+        else:
+            box = e.path.cutBounds()
+            self.title.setText(T("Prêt à usiner", "Ready to machine") if box
+                               else T("Aucun programme", "No program"))
+            self.bar.setValue(0)
+            self.time.setText(T(f"Durée estimée {minutes(e)}",
+                                f"Estimated time {minutes(e)}") if box else "")
+            self.line.setText("")
+        for kind, (v, now) in self.value.items():
+            v.setText(f"{CNC.vars['Ov' + kind]} %")
+        self.value["Feed"][1].setText(f"{CNC.vars['curfeed']:.0f} mm/min")
+        self.value["Spindle"][1].setText(
+            f"{CNC.vars['curspindle']:.0f} " + T("tr/min", "rpm"))
+
+
+def clock(s):
+    return f"{s // 3600} h {s % 3600 // 60:02d}" if s >= 3600 else \
+        f"{s // 60} min {s % 60:02d} s"
+
+
+def workspaces():
+    return WCS[:6]

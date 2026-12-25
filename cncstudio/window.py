@@ -1,0 +1,630 @@
+# SPDX-License-Identifier: GPL-2.0-only
+import html
+import os
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog,
+                               QFormLayout, QFrame, QHBoxLayout, QLineEdit,
+                               QMainWindow, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSplitter, QStackedWidget,
+                               QVBoxLayout, QWidget)
+
+import Utils
+from CNC import CNC
+
+from . import APP, __version__, preflight, theme
+from .engine import Engine, display, fileFilter, ports
+from .i18n import T
+from .machine import Machining, Positions, Setup
+from .prepare import Prepare
+from .view3d import View3D
+from .widgets import button, label, number, row
+
+
+def stateText(state):
+    main = state.split(":")[0]
+    return {
+        "Idle": T("Prête", "Ready"), "Run": T("Usinage", "Running"),
+        "Jog": T("Déplacement", "Moving"), "Hold": T("En pause", "On hold"),
+        "Home": T("Prise d'origine", "Homing"),
+        "Alarm": T("Alarme", "Alarm"), "ALARM": T("Alarme", "Alarm"),
+        "Door": T("Porte ouverte", "Door open"),
+        "Check": T("Vérification", "Check"), "Sleep": T("Veille", "Asleep"),
+        "Tool": T("Changement d'outil", "Tool change"),
+        "Connected": T("Connexion", "Connecting"),
+        "Not connected": T("Non connectée", "Not connected"),
+        "Not responding": T("Ne répond pas", "Not responding"),
+    }.get(main, state)
+
+
+class Connect(QDialog):
+    def __init__(self, engine, parent):
+        super().__init__(parent)
+        self.engine = engine
+        self.setWindowTitle(T("Connexion à la machine",
+                              "Connection to the machine"))
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(12)
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.port = QComboBox()
+        self.port.setEditable(True)
+        self.baud = QComboBox()
+        self.baud.addItems(["115200", "250000", "230400", "57600", "38400",
+                            "19200", "9600"])
+        self.baud.setCurrentText(Utils.getStr("Connection", "baud", "115200"))
+        self.ctl = QComboBox()
+        for name in engine.controllerList():
+            tested = name.startswith("GRBL")
+            self.ctl.addItem(name if tested else name + T(
+                " (non testé)", " (not tested)"), name)
+        self.ctl.setCurrentIndex(max(0, self.ctl.findData(engine.controller)))
+        form.addRow(T("Port", "Port"), row(
+            (self.port, 1), button(T("Actualiser", "Refresh"), self.scan)))
+        form.addRow(T("Vitesse", "Speed"), self.baud)
+        form.addRow(T("Contrôleur", "Controller"), self.ctl)
+        lay.addLayout(form)
+        self.error = label()
+        self.error.setStyleSheet(f"color: {theme.colors['bad']}")
+        self.error.hide()
+        lay.addWidget(self.error)
+        lay.addWidget(row(None, button(T("Fermer", "Close"), self.reject),
+                          button(T("Se connecter", "Connect"), self.go,
+                                 primary=True)))
+        self.scan()
+
+    def scan(self):
+        self.port.clear()
+        for dev, text in ports():
+            self.port.addItem(f"{dev}  {text}", dev)
+        last = Utils.getStr("Connection", "port")
+        i = self.port.findData(last)
+        if i >= 0:
+            self.port.setCurrentIndex(i)
+        elif last and not self.port.count():
+            self.port.setEditText(last)
+
+    def go(self):
+        i = self.port.currentIndex()
+        dev = self.port.currentText().strip()
+        if i >= 0 and dev == self.port.itemText(i):
+            dev = self.port.itemData(i)
+        try:
+            self.setEnabled(False)
+            self.engine.openPort(dev, int(self.baud.currentText()),
+                                 self.ctl.currentData())
+        except Exception as e:
+            self.engine.serial = None
+            self.error.setText(T("Connexion impossible : ",
+                                 "Could not connect: ") + str(e))
+            self.error.show()
+            return
+        finally:
+            self.setEnabled(True)
+        self.accept()
+
+
+class Checks(QDialog):
+    MARK = {"ok": "✓", "warn": "!", "block": "✕"}
+
+    def __init__(self, results, parent):
+        super().__init__(parent)
+        self.setWindowTitle(T("Contrôle avant démarrage",
+                              "Checks before the start"))
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 18, 20, 18)
+        lay.setSpacing(10)
+        worst = preflight.worst(results)
+        c = theme.colors
+        lay.addWidget(label({
+            "ok": T("Tout est en ordre", "All good"),
+            "warn": T("À vérifier avant de démarrer",
+                      "To check before the start"),
+            "block": T("Démarrage impossible", "Can't start")}[worst], h=1))
+        order = {"block": 0, "warn": 1, "ok": 2}
+        for level, title, detail in sorted(results,
+                                           key=lambda r: order[r[0]]):
+            mark = label(self.MARK[level], wrap=False)
+            mark.setFixedWidth(22)
+            mark.setAlignment(Qt.AlignmentFlag.AlignTop
+                              | Qt.AlignmentFlag.AlignHCenter)
+            col = {"ok": "good", "warn": "warn", "block": "bad"}[level]
+            mark.setStyleSheet(f"color: {c[col]}; font-size: 16px; "
+                               "font-weight: 700")
+            text = f"<b>{html.escape(title)}</b>" if level != "ok" \
+                else html.escape(title)
+            if detail:
+                text += (f"<br><span style='color:{c['soft']}'>"
+                         f"{html.escape(detail)}</span>")
+            lay.addWidget(row(mark, (label(text), 1)))
+        lay.addSpacing(6)
+        close = button(T("Revenir", "Go back"), self.reject)
+        go = button(T("Démarrer quand même", "Start anyway") if worst ==
+                    "warn" else T("Démarrer", "Start"), self.accept)
+        go.setObjectName("go")
+        go.setVisible(worst != "block")
+        lay.addWidget(row(None, close, go))
+        close.setDefault(True)
+        close.setFocus()
+
+
+class Settings(QDialog):
+    def __init__(self, window):
+        super().__init__(window)
+        self.setWindowTitle(T("Réglages", "Settings"))
+        self.setMinimumWidth(460)
+        self.window_ = window
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(20, 20, 20, 20)
+        lay.setSpacing(12)
+        form = QFormLayout()
+        form.setSpacing(10)
+        self.theme = QComboBox()
+        self.theme.addItem(T("Sombre", "Dark"), "dark")
+        self.theme.addItem(T("Clair", "Light"), "light")
+        self.theme.setCurrentIndex(0 if window.dark else 1)
+        self.lang = QComboBox()
+        for code, name in Utils.LANGUAGES.items():
+            if code:
+                self.lang.addItem(name, code)
+        self.lang.setCurrentIndex(max(0, self.lang.findData(Utils.language)))
+        form.addRow(T("Thème", "Theme"), self.theme)
+        form.addRow(T("Langue (au prochain lancement)",
+                      "Language (next start)"), self.lang)
+        self.travel = [number(getattr(CNC, "travel_" + a), 1, 5000, 0, 10)
+                       for a in "xyz"]
+        for a, w in zip("XYZ", self.travel):
+            form.addRow(T(f"Course {a}", f"{a} travel"), w)
+        lay.addLayout(form)
+        lay.addWidget(label(T(
+            "Quand la machine est connectée, la course enregistrée dans GRBL "
+            "est utilisée.", "Once connected, the travel stored in GRBL is "
+            "used."), soft=True))
+        lay.addWidget(label(T(
+            f"{APP} {__version__}, fondé sur bCNC {Utils.__version__} de "
+            "Vasilis Vlachoudis, Tomas Mudrunka et ses contributeurs. "
+            "Licence GPL version 2.",
+            f"{APP} {__version__}, based on bCNC {Utils.__version__} by "
+            "Vasilis Vlachoudis, Tomas Mudrunka and contributors. GPL "
+            "version 2."), soft=True))
+        lay.addWidget(row(None, button(T("Annuler", "Cancel"), self.reject),
+                          button(T("Enregistrer", "Save"), self.save,
+                                 primary=True)))
+
+    def save(self):
+        self.window_.setDark(self.theme.currentData() == "dark")
+        if self.lang.currentData() != Utils.language:
+            Utils.setStr("Studio", "language", self.lang.currentData())
+        for a, w in zip("xyz", self.travel):
+            setattr(CNC, "travel_" + a, w.value())
+            Utils.setStr("CNC", "travel_" + a, str(w.value()))
+        self.accept()
+
+
+class Window(QMainWindow):
+    def __init__(self, app):
+        super().__init__()
+        self.app = app
+        self.dark = Utils.getStr("Studio", "theme", "dark") != "light"
+        theme.apply(app, self.dark)
+        self.engine = e = Engine()
+        self.setAcceptDrops(True)
+        self.resize(1360, 860)
+        self.setMinimumSize(980, 640)
+        root = QWidget()
+        lay = QVBoxLayout(root)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        lay.addWidget(self.top())
+        self.banner = QFrame()
+        self.banner.setObjectName("banner")
+        b = QHBoxLayout(self.banner)
+        b.setContentsMargins(16, 8, 16, 8)
+        self.bannerText = label()
+        self.bannerButton = button(T("Déverrouiller", "Unlock"),
+                                   self.unlock, icon="unlock")
+        b.addWidget(self.bannerText, 1)
+        b.addWidget(self.bannerButton)
+        self.banner.hide()
+        lay.addWidget(self.banner)
+        self.view = View3D(e)
+        left = QWidget()
+        v = QVBoxLayout(left)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self.viewBar())
+        v.addWidget(self.view, 1)
+        self.console = self.makeConsole()
+        v.addWidget(self.console)
+        side = QWidget()
+        side.setObjectName("panel")
+        s = QVBoxLayout(side)
+        s.setContentsMargins(0, 0, 0, 0)
+        s.setSpacing(0)
+        self.positions = QWidget()
+        self.positions.setObjectName("panel")
+        pl = QVBoxLayout(self.positions)
+        pl.setContentsMargins(16, 12, 16, 8)
+        pl.addWidget(Positions(e))
+        s.addWidget(self.positions)
+        self.stack = QStackedWidget()
+        self.prepare = Prepare(e, self.goto)
+        self.setup = Setup(e)
+        self.machining = Machining(e)
+        for w in (self.prepare, self.setup, self.machining):
+            self.stack.addWidget(w)
+        s.addWidget(self.stack, 1)
+        side.setMinimumWidth(380)
+        side.setMaximumWidth(560)
+        split = QSplitter()
+        split.setHandleWidth(1)
+        split.addWidget(left)
+        split.addWidget(side)
+        split.setStretchFactor(0, 1)
+        split.setSizes([950, 410])
+        split.setCollapsible(1, False)
+        lay.addWidget(split, 1)
+        lay.addWidget(self.bottom())
+        self.setCentralWidget(root)
+
+        e.sig.state.connect(self.showState)
+        e.sig.running.connect(self.onRunning)
+        e.sig.program.connect(self.showProgram)
+        e.sig.log.connect(self.onLog)
+        e.sig.message.connect(self.message)
+        e.sig.failed.connect(self.failed)
+        for key, slot in ((QKeySequence.StandardKey.Open, self.open),
+                          (QKeySequence.StandardKey.Save, self.save),
+                          (QKeySequence.StandardKey.Undo, e.undo),
+                          (QKeySequence.StandardKey.Redo, e.redo)):
+            QShortcut(key, self, slot)
+        QShortcut(QKeySequence("Escape"), self, self.setup.jog.halt)
+        self.setMode(0)
+        self.showProgram()
+        self.showState()
+
+    # --- pieces ------------------------------------------------------------
+    def top(self):
+        bar = QWidget()
+        bar.setObjectName("bar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 9, 14, 9)
+        lay.setSpacing(6)
+        name = label(APP, h=1, wrap=False)
+        lay.addWidget(name)
+        lay.addSpacing(18)
+        self.modes = QButtonGroup(self)
+        for i, text in enumerate((T("Préparer", "Prepare"),
+                                  T("Régler", "Set up"),
+                                  T("Usiner", "Machine"))):
+            b = button(text, lambda i=i: self.setMode(i), checkable=True)
+            b.setMinimumWidth(96)
+            self.modes.addButton(b, i)
+            lay.addWidget(b)
+        lay.addSpacing(18)
+        self.file = label("", wrap=False)
+        lay.addWidget(self.file)
+        lay.addStretch(1)
+        e = self.engine
+        self.bOpen = button(T("Ouvrir", "Open"), self.open, icon="open")
+        self.bSave = button("", self.save, icon="save", flat=True,
+                            tip=T("Enregistrer", "Save"))
+        self.bUndo = button("", e.undo, icon="undo", flat=True,
+                            tip=T("Annuler", "Undo"))
+        self.bRedo = button("", e.redo, icon="redo", flat=True,
+                            tip=T("Rétablir", "Redo"))
+        for b in (self.bUndo, self.bRedo, self.bSave, self.bOpen,
+                  button("", lambda: self.setDark(not self.dark),
+                         icon="theme", flat=True,
+                         tip=T("Thème clair ou sombre",
+                               "Light or dark theme")),
+                  button("", lambda: Settings(self).exec(), icon="gear",
+                         flat=True, tip=T("Réglages", "Settings"))):
+            lay.addWidget(b)
+        return bar
+
+    def viewBar(self):
+        bar = QWidget()
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.setSpacing(2)
+        for key, text in (("3d", "3D"), ("top", T("Dessus", "Top")),
+                          ("front", T("Face", "Front")),
+                          ("right", T("Droite", "Right"))):
+            lay.addWidget(button(text, lambda k=key: self.view.setView(k),
+                                 flat=True))
+        lay.addWidget(button(T("Ajuster", "Fit"), self.view.fit, icon="fit",
+                             flat=True))
+        lay.addStretch(1)
+        lay.addWidget(button(T("Console", "Console"), self.toggleConsole,
+                             icon="console", flat=True))
+        return bar
+
+    def makeConsole(self):
+        w = QWidget()
+        w.setObjectName("panel")
+        lay = QVBoxLayout(w)
+        lay.setContentsMargins(10, 8, 10, 10)
+        lay.setSpacing(6)
+        self.text = QPlainTextEdit()
+        self.text.setReadOnly(True)
+        self.text.setMaximumBlockCount(2000)
+        self.text.setFont(QFontDatabase.systemFont(
+            QFontDatabase.SystemFont.FixedFont))
+        self.entry = QLineEdit()
+        self.entry.setPlaceholderText(T("Commande G-code ou $",
+                                        "G-code or $ command"))
+        self.entry.returnPressed.connect(self.sendCommand)
+        lay.addWidget(self.text)
+        lay.addWidget(row((self.entry, 1), button(T("Envoyer", "Send"),
+                                                  self.sendCommand)))
+        w.setFixedHeight(210)
+        w.hide()
+        return w
+
+    def bottom(self):
+        bar = QWidget()
+        bar.setObjectName("bar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(14, 10, 14, 10)
+        lay.setSpacing(10)
+        self.dot = label("●", wrap=False)
+        self.state = label("", h=2, wrap=False)
+        self.port = label("", soft=True, wrap=False)
+        self.bConnect = button("", self.connect_, icon="plug")
+        self.info = label("", soft=True, wrap=False)
+        for w in (self.dot, self.state, self.port, self.bConnect, self.info):
+            lay.addWidget(w)
+        lay.addStretch(1)
+        self.bGo = button(T("Démarrer", "Start"), self.start, name="go")
+        self.bPause = button(T("Pause", "Pause"), self.engine.pause,
+                             name="pause")
+        self.bStop = button("STOP", self.stop, name="stop", tip=T(
+            "Arrête le programme par l'USB. Ne remplace pas un arrêt "
+            "d'urgence câblé.", "Stops the program over USB. It does not "
+            "replace a wired emergency stop."))
+        for b in (self.bGo, self.bPause, self.bStop):
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            lay.addWidget(b)
+        return bar
+
+    # --- actions -----------------------------------------------------------
+    def setMode(self, i):
+        self.modes.button(i).setChecked(True)
+        self.stack.setCurrentIndex(i)
+        self.positions.setVisible(i > 0)
+
+    def goto(self, where, name="", values=None):
+        if where == "map":
+            self.setMode(1)
+            self.setup.setCurrentIndex(2)
+        elif where == "tool":
+            self.setMode(0)
+            self.prepare.setCurrentIndex(0)
+            self.prepare.tools.open(self.engine.tools[name], values)
+
+    def setDark(self, dark):
+        self.dark = dark
+        Utils.setStr("Studio", "theme", "dark" if dark else "light")
+        theme.apply(self.app, dark)
+        for b in self.findChildren(QPushButton):
+            if hasattr(b, "iconName"):
+                b.setIcon(theme.icon(b.iconName))
+        self.view.reload()
+        self.engine.sig.state.emit()
+
+    def toggleConsole(self):
+        self.console.setVisible(not self.console.isVisible())
+
+    def saved(self):
+        """False if the user wants to keep working on unsaved changes"""
+        if not self.engine.gcode.isModified() or not self.engine.gcode.blocks:
+            return True
+        r = QMessageBox.question(
+            self, APP, T("Enregistrer les modifications du programme ?",
+                         "Save the changes of the program?"),
+            QMessageBox.StandardButton.Save
+            | QMessageBox.StandardButton.Discard
+            | QMessageBox.StandardButton.Cancel)
+        if r == QMessageBox.StandardButton.Save:
+            return self.save()
+        return r == QMessageBox.StandardButton.Discard
+
+    def open(self):
+        if self.engine.running or not self.saved():
+            return
+        f, _x = QFileDialog.getOpenFileName(
+            self, T("Ouvrir", "Open"), Utils.getStr("File", "dir"),
+            fileFilter("load"))
+        if f:
+            self.openFile(f)
+
+    def openFile(self, f):
+        try:
+            self.engine.openFile(f)
+            self.engine.gcode.resetModified()
+            self.view.fit()
+        except Exception as e:
+            Utils.addException()
+            self.failed(T("Ouverture impossible", "Could not open"), str(e))
+
+    def save(self):
+        name = self.engine.gcode.filename
+        if not name:
+            name, _x = QFileDialog.getSaveFileName(
+                self, T("Enregistrer", "Save"), Utils.getStr("File", "dir"),
+                fileFilter("save"))
+        if not name:
+            return False
+        try:
+            self.engine.save(name)
+            self.engine.gcode.resetModified()
+        except Exception as e:
+            self.failed(T("Enregistrement impossible", "Could not save"),
+                        str(e))
+            return False
+        self.showProgram()
+        self.message(T("Enregistré : ", "Saved: ") + display(name))
+        return True
+
+    def connect_(self):
+        e = self.engine
+        if e.connected():
+            if e.running and QMessageBox.question(self, APP, T(
+                    "Un programme est en cours. L'arrêter et se déconnecter ?",
+                    "A program is running. Stop it and disconnect?")) \
+                    != QMessageBox.StandardButton.Yes:
+                return
+            e.close()
+        else:
+            Connect(e, self).exec()
+
+    def start(self):
+        e = self.engine
+        if e._pause:
+            e.resume()
+            return
+        if e.previewCount is not None:
+            self.failed(T("Aperçu en attente", "Preview pending"), T(
+                "Gardez ou annulez d'abord l'aperçu de l'outil.",
+                "Keep or discard the preview of the tool first."))
+            return
+        if Checks(preflight.run(e), self).exec():
+            self.setMode(2)
+            e.start()
+
+    def stop(self):
+        if self.engine.connected():
+            self.setup.jog.halt()
+            self.engine.stopRun()
+
+    def unlock(self):
+        self.engine.unlock()
+
+    def sendCommand(self):
+        text = self.entry.text().strip()
+        if text and self.engine.connected():
+            self.engine.submit([text], sandbox=True)
+            self.entry.clear()
+
+    # --- display -----------------------------------------------------------
+    def showState(self):
+        e = self.engine
+        ok = e.connected()
+        state = e.statusText() or ""
+        main = e.hwState()
+        c = theme.colors
+        col = (c["soft"] if not ok else c["bad"] if main in ("Alarm", "ALARM")
+               or e._noReply else c["warn"] if main in ("Hold", "Door", "Tool")
+               else c["accent"] if main in ("Run", "Jog", "Home")
+               else c["good"])
+        self.dot.setStyleSheet(f"color: {col}; font-size: 16px")
+        self.state.setText(stateText(CNC.vars["state"] if not e._noReply
+                                     else state))
+        self.port.setText(f"{e.controller}, {display(e.serial.port)}"
+                          if ok and getattr(e.serial, "port", None) else "")
+        self.bConnect.setText(T("Déconnecter", "Disconnect") if ok
+                              else T("Connecter la machine",
+                                     "Connect the machine"))
+        paused = e._pause
+        self.bGo.setText(T("Reprendre", "Resume") if paused
+                         else T("Démarrer", "Start"))
+        self.bGo.setEnabled(paused or e.free())
+        self.bPause.setEnabled(ok and not paused
+                               and (e.running or main in ("Run", "Jog")))
+        self.bStop.setEnabled(ok)
+        self.showBanner(ok, main)
+
+    def showBanner(self, ok, main):
+        e = self.engine
+        text = ""
+        if ok and main in ("Alarm", "ALARM"):
+            from controllers._GenericGRBL import ERROR_CODES
+            why = ERROR_CODES.get(CNC.vars["state"], "")
+            text = T("Machine en alarme. ", "Machine in alarm. ") + why
+            if not why:
+                text += T("Vérifiez la machine avant de déverrouiller.",
+                          "Check the machine before unlocking.")
+        elif ok and CNC.vars.get("errcode"):
+            from controllers._GenericGRBL import ERROR_CODES
+            code = CNC.vars["errcode"]
+            text = f"{CNC.vars.get('errline', '')} : " \
+                f"{ERROR_CODES.get(code, code)}"
+        elif ok and e._msg:
+            text = e._msg
+        alarm = main in ("Alarm", "ALARM")
+        self.bannerText.setText(text)
+        self.bannerButton.setText(T("Déverrouiller", "Unlock") if alarm
+                                  else "OK")
+        c = theme.colors
+        self.banner.setStyleSheet(
+            f"QFrame#banner {{ background: {c['raised']}; border-left: 5px "
+            f"solid {c['bad'] if alarm else c['warn']}; }}")
+        self.banner.setVisible(bool(text))
+        try:
+            self.bannerButton.clicked.disconnect()
+        except RuntimeError:
+            pass
+        self.bannerButton.clicked.connect(
+            lambda *_a: self.unlock() if alarm else e.clearError())
+
+    def showProgram(self):
+        g = self.engine.gcode
+        name = display(g.filename) or (T("Sans titre", "Untitled")
+                                       if g.blocks else "")
+        self.file.setText(name + (" •" if name and g.isModified() else ""))
+        self.bUndo.setEnabled(g.canUndo())
+        self.bRedo.setEnabled(g.canRedo())
+        self.bSave.setEnabled(bool(g.blocks))
+
+    def onRunning(self, running):
+        for b in (self.bOpen, self.bUndo, self.bRedo):
+            b.setEnabled(not running)
+        if not running:
+            self.showProgram()
+        self.showState()
+
+    def onLog(self, kind, line):
+        c = theme.colors
+        col = {"send": c["accent"], "error": c["bad"], "end": c["warn"],
+               "ok": c["soft"]}.get(kind, c["text"])
+        self.text.appendHtml(f"<span style='color:{col}'>"
+                             f"{html.escape(line)}</span>")
+        if kind == "end" and not line[:1].isdigit() and line:
+            self.message(line)
+
+    def message(self, text):
+        self.info.setText(self.info.fontMetrics().elidedText(
+            text, Qt.TextElideMode.ElideRight, 420))
+
+    def failed(self, title, text):
+        QMessageBox.warning(self, title, text)
+
+    # --- window ------------------------------------------------------------
+    def dragEnterEvent(self, ev):
+        if ev.mimeData().hasUrls() and not self.engine.running:
+            ev.acceptProposedAction()
+
+    def dropEvent(self, ev):
+        f = ev.mimeData().urls()[0].toLocalFile()
+        if os.path.isfile(f) and self.saved():
+            self.openFile(f)
+
+    def closeEvent(self, ev):
+        e = self.engine
+        if e.running and QMessageBox.question(self, APP, T(
+                "Un programme est en cours. L'arrêter et quitter ?",
+                "A program is running. Stop it and quit?")) \
+                != QMessageBox.StandardButton.Yes:
+            ev.ignore()
+            return
+        if not self.saved():
+            ev.ignore()
+            return
+        self.setup.jog.halt()
+        e.shutdown()
+        ev.accept()

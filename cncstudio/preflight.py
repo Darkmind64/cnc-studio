@@ -1,0 +1,148 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Checks before a program is sent. BLOCK stops the start, WARN asks."""
+from CNC import CNC
+
+from .i18n import N, T
+from .toolpath import travel
+
+OK, WARN, BLOCK = "ok", "warn", "block"
+
+# Words GRBL 1.1 runs, and the ones the engine handles for it
+GRBL = {"G" + g for g in (
+    "0 1 2 3 4 10 17 18 19 20 21 28 28.1 30 30.1 38.2 38.3 38.4 38.5 40 "
+    "43.1 49 53 54 55 56 57 58 59 61 80 90 91 91.1 92 92.1 93 94").split()}
+GRBL |= {"M" + m for m in "0 1 2 3 4 5 6 7 8 9 30".split()}
+GRBL |= {"G" + g for g in "81 82 83 85 86 89 98 99".split()}  # expanded
+TOL = 0.01
+
+
+def number(key):
+    try:
+        return float(CNC.vars.get("grbl_" + key))
+    except (TypeError, ValueError):
+        return None
+
+
+def run(engine):
+    out = []
+
+    def add(level, title, detail=""):
+        out.append((level, N(title), N(detail)))
+    p = engine.path
+    hw = engine.hwState()
+
+    # --- machine
+    if not engine.connected():
+        add(BLOCK, T("Machine non connectée", "Machine not connected"),
+            T("Ouvrez la connexion en bas de la fenêtre.",
+              "Open the connection at the bottom of the window."))
+    elif hw != "Idle":
+        add(BLOCK, T(f"La machine n'est pas prête ({hw})",
+                     f"The machine is not ready ({hw})"),
+            T("Déverrouillez-la ou attendez la fin du mouvement.",
+              "Unlock it or wait for the end of the move."))
+    else:
+        add(OK, T("Machine connectée et prête", "Machine connected, ready"))
+
+    # --- program
+    cut, box = p.cutBounds(), p.allBounds()
+    if cut is None:
+        add(BLOCK, T("Aucun usinage dans le programme",
+                     "Nothing to machine in the program"))
+        return out
+    errors = engine.checkLines()
+    if errors or p.errors:
+        first = errors[0] if errors else f"{p.errors[0][2]}: {p.errors[0][3]}"
+        add(BLOCK, T("Lignes illisibles ou refusées",
+                     "Unreadable or refused lines"), first)
+    unknown = sorted(p.words - GRBL)
+    if unknown and engine.controller.startswith("GRBL"):
+        add(WARN, T("Commandes inconnues de GRBL 1.1",
+                    "Commands unknown to GRBL 1.1"),
+            ", ".join(unknown[:12]))
+    elif not errors and not p.errors:
+        add(OK, T("Toutes les commandes sont reconnues",
+                  "All the commands are known"))
+    if len(p.tools) > 1 and CNC.toolPolicy == 1:
+        add(WARN, T(f"{len(p.tools)} outils dans le programme",
+                    f"{len(p.tools)} tools in the program"),
+            T("Les changements d'outil sont ignorés : tout sera usiné avec "
+              "la même fraise.", "Tool changes are skipped: everything will "
+              "be cut with the same tool."))
+
+    # --- travel
+    size = box[1] - box[0]
+    big = [a.upper() for k, a in enumerate("xyz") if size[k] > travel(a) + TOL]
+    if big:
+        add(BLOCK, T("Programme plus grand que la machine",
+                     "Program larger than the machine"),
+            " ".join(f"{a} {size['XYZ'.index(a)]:.1f} > "
+                     f"{travel(a.lower()):.0f} mm" for a in big))
+    elif engine.connected():
+        homing = number("22")
+        if homing:  # machine space of GRBL: -travel to 0
+            outside = []
+            for k, a in enumerate("xyz"):
+                wco = CNC.vars["wco" + a]
+                low, high = box[0][k] + wco, box[1][k] + wco
+                if low < -travel(a) - TOL:
+                    outside.append(f"{a.upper()}-: {-travel(a) - low:.1f} mm")
+                if high > TOL:
+                    outside.append(f"{a.upper()}+: {high:.1f} mm")
+            if outside:
+                add(BLOCK, T("Le programme sort de la course",
+                             "The program leaves the travel"),
+                    T("Dépassement ", "Beyond by ") + ", ".join(outside))
+            else:
+                add(OK, T("Le programme tient dans la course",
+                          "The program fits the travel"))
+        else:
+            add(WARN, T("Course non vérifiable", "Travel can't be checked"),
+                T("Sans prise d'origine machine ($22=0), seule la taille est "
+                  "contrôlée. Assurez-vous que la place est libre.",
+                  "Without homing ($22=0) only the size is checked. Make "
+                  "sure there is room."))
+
+    # --- work zero
+    if engine.connected():
+        missing = [a.upper() for a in "xyz" if a not in engine.zeroed]
+        if missing:
+            add(WARN, T("Zéro pièce non réglé depuis la connexion : ",
+                        "Work zero not set since the connection: ")
+                + " ".join(missing),
+                T("Le zéro mémorisé par la machine sera utilisé.",
+                  "The zero stored in the machine will be used."))
+        else:
+            add(OK, T("Zéro pièce réglé sur X, Y et Z",
+                      "Work zero set on X, Y and Z"))
+
+    # --- feed, spindle, depth
+    if not p.feedFirst:
+        add(BLOCK, T("Aucune vitesse d'avance avant la première coupe",
+                     "No feed before the first cut"),
+            T("Il manque un mot F.", "An F word is missing."))
+    rpm = number("30")
+    if not p.spindleFirst:
+        add(WARN, T("Broche non démarrée avant la première coupe",
+                    "Spindle not started before the first cut"),
+            T("Normal si vous l'allumez à la main.",
+              "Fine if you switch it on by hand."))
+    elif rpm and p.maxSpindle > rpm:
+        add(WARN, T("Vitesse de broche au-dessus du maximum",
+                    "Spindle speed above the maximum"),
+            f"S{p.maxSpindle:.0f} > {rpm:.0f}")
+    else:
+        add(OK, T("Broche et avance définies", "Spindle and feed set"))
+    if p.sinkingRapids:
+        add(WARN, T("Déplacement rapide sous la surface",
+                    "Rapid move below the surface"),
+            T(f"{p.sinkingRapids} déplacement(s) G0 en X/Y avec Z négatif.",
+              f"{p.sinkingRapids} G0 move(s) in X/Y with a negative Z."))
+    add(OK, T(f"Profondeur maximale {-min(cut[0][2], 0):.2f} mm",
+              f"Deepest cut {-min(cut[0][2], 0):.2f} mm"))
+    return out
+
+
+def worst(results):
+    levels = [r[0] for r in results]
+    return BLOCK if BLOCK in levels else WARN if WARN in levels else OK
