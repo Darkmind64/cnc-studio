@@ -6,16 +6,36 @@ from . import APP, __version__
 from .bootstrap import load
 
 
+def output():
+    """Without a console, messages and errors go to a file"""
+    if sys.stdout is None or sys.stderr is None:
+        from .bootstrap import configFolder
+        os.makedirs(configFolder(), exist_ok=True)
+        path = os.path.join(configFolder(), "log.txt")
+        sys.stdout = sys.stderr = open(path, "w", encoding="utf-8",
+                                       buffering=1)
+
+
 def main(argv=None):
+    output()
     argv = list(sys.argv if argv is None else argv)
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
     app = QApplication(argv)
     app.setApplicationName(APP)
     app.setApplicationVersion(__version__)
+    app.setWindowIcon(QIcon(os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "cncstudio.ico")))
     load()
     from .window import Window
     w = Window(app)
     w.show()
+    if "--selftest" in argv:
+        from .selftest import run
+        sys.exit(run(app, w, argv[argv.index("--selftest") + 1:]))
+    if w.engine.library.machine() is None:
+        QTimer.singleShot(300, w.chooseMachine)
     if len(argv) > 1 and os.path.isfile(argv[1]):
         w.openFile(argv[1])
     sys.exit(app.exec())

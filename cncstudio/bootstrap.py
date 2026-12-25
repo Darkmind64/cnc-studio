@@ -74,6 +74,10 @@ def _messagebox():
 
 
 def configFolder():
+    if getattr(sys, "frozen", False):
+        here = os.path.dirname(sys.executable)
+        if os.path.exists(os.path.join(here, "portable")):
+            return os.path.join(here, "settings")
     base = os.environ.get("APPDATA") or os.path.expanduser("~/.config")
     return os.environ.get("CNCSTUDIO_CONFIG") or os.path.join(
         base, "CNC Studio")

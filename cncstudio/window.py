@@ -431,6 +431,10 @@ class Window(QMainWindow):
             self.prepare.setCurrentIndex(0)
             self.prepare.tools.open(self.engine.tools[name], values)
 
+    def chooseMachine(self):
+        """At the first start"""
+        Machines(self.engine, self).exec()
+
     def setDark(self, dark):
         self.dark = dark
         Utils.setStr("Studio", "theme", "dark" if dark else "light")

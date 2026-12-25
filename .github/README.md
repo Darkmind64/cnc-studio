@@ -1,0 +1,34 @@
+# CNC Studio
+
+Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur de [bCNC](https://github.com/vlachoudis/bCNC). *English below.*
+
+> **Version d'essai 0.9.** Testée sur une machine simulée, pas encore sur une vraie machine. Gardez la main sur la coupure d'alimentation. Le bouton STOP passe par l'USB et ne remplace pas un arrêt d'urgence câblé.
+
+- Trois modes : Préparer, Régler, Usiner. Thème sombre ou clair, en français et en anglais.
+- 52 outils (contour, poche, perçage, texte, engrenage...) avec recherche et aperçu avant de garder le résultat.
+- Circuits imprimés depuis un dossier KiCad : un passage par fraise, avec relief de la plaque.
+- Contrôle avant démarrage : course, zéro pièce, avance, broche, commandes inconnues.
+- Bibliothèques de machines (Genmitsu Cubiko, 3018-PRO...) et de fraises.
+- Machine simulée intégrée, pour essayer sans matériel.
+
+## Installation
+
+Téléchargez `CNC-Studio-…-setup.exe` ou la version portable dans les *Releases*. Aucun droit administrateur n'est nécessaire. Le programme n'est pas signé : Windows peut afficher un avertissement SmartScreen.
+
+Depuis le code source : `pip install -r cncstudio/requirements.txt` puis `python -m cncstudio`.
+
+Seul GRBL 1.1 est testé. Les autres contrôleurs de bCNC sont proposés sans garantie.
+
+## In English
+
+A modern interface for small GRBL CNC machines on the engine of bCNC: three modes (Prepare, Set up, Machine), searchable CAM tools with preview, printed circuits from KiCad in one pass per cutter, checks before the start, machine and cutter libraries, and a simulated machine. **Trial version, only tested on a simulated machine so far.** Get the installer or the portable version from the *Releases*, or run `python -m cncstudio` from source.
+
+## Développement
+
+- `cncstudio/` : l'interface (PySide6). `bCNC/` : le moteur, laissé identique à l'original pour pouvoir reprendre ses corrections.
+- Tests : `python -m pytest unittests/studio/test_studio.py`
+- Installateur Windows : `packaging\build.ps1` (PyInstaller et Inno Setup 6)
+
+## Licence
+
+GPL version 2, comme bCNC, de Vasilis Vlachoudis, Tomas Mudrunka et ses contributeurs. OpenCV n'est pas inclus, sa licence n'étant pas compatible.
