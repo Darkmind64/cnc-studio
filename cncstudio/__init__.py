@@ -1,4 +1,4 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """CNC Studio: a Qt interface on the engine of bCNC."""
-__version__ = "0.9.1"
+__version__ = "0.9.2"
 APP = "CNC Studio"

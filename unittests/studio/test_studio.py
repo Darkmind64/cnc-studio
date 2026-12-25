@@ -316,7 +316,7 @@ class Studio(unittest.TestCase):
         lib = e.library
         lib.setMachine("cubiko")
         self.assertEqual((CNC.travel_x, CNC.travel_y, CNC.travel_z),
-                         (145, 110, 40))
+                         (145, 110, 39))
         from cncstudio.toolpath import travel
         self.assertEqual(travel("x"), 145)  # GRBL says 300: the shorter
         self.assertTrue(any("300" in d for d in lib.differences()))
@@ -414,6 +414,88 @@ class Studio(unittest.TestCase):
         a, b = v.project((0, 0, 0)), v.project((0, 0, 15))
         self.assertAlmostEqual(a.y() - b.y(), 15 * v.scale, 3)
         v.setView("3d")
+
+    def test_9k_g92_is_moved_into_g54(self):
+        e = self.e
+        e.close()
+        self.connect()
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and idle(self.w)))
+        # as found on a real Cubiko
+        for line in ("G21G10L2P1X-148Y9.984Z10", "G21G92X40Y-20Z3", "$#"):
+            e.sendGCode(line)
+        self.assertTrue(wait(lambda: idle(self.w) and e.g92()
+                             and CNC.vars["wx"] == 40))
+        self.w.openFile(SAMPLE)
+        title = T("Zéro pièce temporaire (G92)", "Temporary work zero (G92)")
+        self.assertEqual(self.levels().get(title), "block")
+        e.setZero("z")
+        self.assertTrue(wait(lambda: idle(self.w) and CNC.vars["wz"] == 0
+                             and not e.g92()))
+        self.assertEqual((CNC.vars["wx"], CNC.vars["wy"]), (40, -20))
+        self.assertNotIn(title, self.levels())
+        # the same when the zero comes from the probe
+        e.sendGCode("G21G92X40Y-20Z3")
+        e.sendGCode("$#")
+        self.assertTrue(wait(lambda: idle(self.w) and e.g92()))
+        e.probeZ(12.0, 60, 100, 5)
+        self.assertTrue(wait(lambda: abs(CNC.vars["wz"] - 17) < 0.01
+                             and idle(self.w) and not e.g92()))
+        e.setZero("z")
+        self.assertTrue(wait(lambda: idle(self.w) and CNC.vars["wz"] == 0))
+        e.mcontrol.softReset()  # the reset of a STOP or a power off
+        wait(lambda: False, 0.5)
+        e.sendGCode("$X")
+        self.assertTrue(wait(lambda: idle(self.w)))
+        self.assertEqual((CNC.vars["wx"], CNC.vars["wy"], CNC.vars["wz"]),
+                         (40, -20, 0))
+
+    def test_9l_jog_stays_within_the_travel(self):
+        e = self.e
+        e.close()
+        self.sim.positive = True
+        e.library.setMachine("cubiko")
+        self.connect()
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and idle(self.w)))
+        jog = self.w.setup.jog
+        jog.setStep(10.0)
+        for d in ((-1, 0, 0), (0, 0, 1)):  # already at the end
+            jog.press(d)
+            jog.release()
+        for _i in range(6):  # 6 x 10 mm down, for 39
+            jog.press((0, 0, -1))
+            jog.release()
+        self.assertTrue(wait(lambda: abs(CNC.vars["mz"] + 39) < 0.01
+                             and idle(self.w)))
+        self.assertEqual((CNC.vars["mx"], CNC.vars["my"]), (0, 0))
+        jog.setStep(None)
+        jog.feedXY.setValue(20000)
+        jog.press((1, 0, 0))
+        wait(lambda: CNC.vars["mx"] > 144.9, 5)
+        wait(lambda: False, 0.4)
+        jog.release()
+        wait(lambda: False, 0.5)
+        self.assertAlmostEqual(CNC.vars["mx"], 145, 1)
+        jog.feedXY.setValue(1000)
+        jog.setStep(1.0)
+        self.sim.positive = False
+        e.library.machineId = ""
+        e.library.apply()
+        e.close()
+
+    def test_9m_the_real_cubiko_matches_its_profile(self):
+        e = self.e
+        e.close()
+        old = self.sim.settings
+        self.sim.settings = dict(old, **{}) | {130: 152, 131: 113, 132: 39}
+        e.library.setMachine("cubiko")
+        self.connect()
+        self.assertEqual(e.library.differences(), [])
+        self.sim.settings = old
+        e.library.machineId = ""
+        e.library.apply()
+        e.close()
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library

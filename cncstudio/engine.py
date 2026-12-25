@@ -369,7 +369,26 @@ class Engine(Sender):
                     key=lambda k: (len(k), k))), "", *self.recent]
         return "\n".join(rows)
 
+    # G92 is an offset added to the one of G54, forgotten by GRBL at each
+    # reset or power off: the work zero would then jump. It is moved into
+    # G54, the work zero stays where it is.
+    def g92(self):
+        return any(abs(float(v)) > 5e-4
+                   for v in (CNC.vars.get("G92") or ())[:3])
+
+    def foldG92(self):
+        """Lines that do it, none without a G92"""
+        if not self.g92() or self.controller not in ("GRBL0", "GRBL1"):
+            return []
+        p = WCS.index(CNC.vars["WCS"]) + 1
+        tlo = float(CNC.vars["TLO"] or 0)
+        x, y, z = (CNC.vars["wco" + a] for a in "xyz")
+        CNC.vars["G92"] = [0.0, 0.0, 0.0]
+        return ["G92.1", f"G21G10L2P{p}X{x:.4f}Y{y:.4f}Z{z - tlo:.4f}"]
+
     def setZero(self, axes):
+        for line in self.foldG92():
+            self.sendGCode(line)
         z = self.relief(CNC.vars["wx"], CNC.vars["wy"])
         self.wcsSet(**{a: z if a == "z" else 0.0 for a in axes})
         self.zeroed.update(axes)
@@ -407,7 +426,8 @@ class Engine(Sender):
             g92 = float((CNC.vars.get("G92") or (0, 0, 0))[2])
             return f"{units}G10L2P{p}Z{z - thickness - above - tlo - g92:.4f}"
         self.job = "probe"
-        self.submit([f"{units}G91", f"G38.2Z-{distance:g}F{feed:g}", "%wait",
+        fold = self.foldG92()
+        self.submit([*fold, *(["%wait"] if fold else []), f"{units}G91", f"G38.2Z-{distance:g}F{feed:g}", "%wait",
                      setOffset, "%wait", f"G91G0Z{retract:g}", "G90",
                      "%wait"], job=True)
 

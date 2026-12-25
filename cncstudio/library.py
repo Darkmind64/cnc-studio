@@ -18,10 +18,12 @@ from .i18n import T
 # id, brand, name, X, Y, Z travel (mm), fastest feed (mm/min, None when the
 # maker gives none), spindle (rpm), limit switches, source, note (fr, en)
 _M = [
-    ("cubiko", "Genmitsu", "Cubiko", 145, 110, 40, 2000, 10000, True,
+    ("cubiko", "Genmitsu", "Cubiko", 145, 110, 39, 2000, 10000, True,
      "sainsmart.com, manualslib.de",
-     "Palpeur Z fourni avec la machine.",
-     "Z probe supplied with the machine."),
+     "Palpeur Z fourni avec la machine. Réglages comparés à ceux d'une vraie "
+     "machine.",
+     "Z probe supplied with the machine. Settings compared with a real "
+     "machine."),
     ("3018pro", "Genmitsu", "3018-PRO", 300, 180, 45, None, 9000, False,
      "sainsmart.com",
      "Broche de 9 000 à 20 000 tr/min selon la version : valeur la plus "
@@ -59,6 +61,10 @@ _M = [
      "Pour les 3018 sans marque : mesurez la course réelle.",
      "For unbranded 3018 machines: measure the real travel."),
 ]
+
+# Travel ($130 to $132) read on real machines, longer than the published one:
+# no difference to report, the published one stays the limit
+REPORTED = {"cubiko": (152, 113, 39)}
 
 
 def builtinMachines():
@@ -180,7 +186,9 @@ class Library:
                 ("131", T("course Y", "Y travel"), m["y"]),
                 ("132", T("course Z", "Z travel"), m["z"])):
             real = grbl(key)
-            if real is not None and abs(real - value) > 1:
+            known = REPORTED.get(m["id"], ())[int(key) - 130:][:1]
+            if real is not None and abs(real - value) > 1 \
+                    and real not in known:
                 out.append(f"{what} {real:g} mm ({m['name']} : {value:g})")
         homing = grbl("22")
         if homing is not None and m["homing"] is not None \

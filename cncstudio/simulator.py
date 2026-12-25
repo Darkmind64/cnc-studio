@@ -17,9 +17,16 @@ FAKE = os.path.join(ROOT, "tests", "fake", "fake-grbl.py")
 SETTINGS = {13: 0, 20: 0, 22: 1, 23: 3, 30: 10000, 32: 0, 110: 2000, 111: 2000,
             112: 500, 130: 300, 131: 200, 132: 60}
 EXTRA = '''
+g92 = [0.0, 0.0, 0.0]
+
+
+def offset():
+    return [a + b for a, b in zip(offsets[modes["wcs"]], g92)]
+
+
 def surface(x, y):
     """Machine Z of the plate"""
-    ox, oy, _oz = offsets[modes["wcs"]]
+    ox, oy, _oz = offset()
     return -20.0 + 0.004 * (x - ox) - 0.006 * (y - oy)
 
 
@@ -39,6 +46,16 @@ def execute_line(line):
     if line == "$$":
         for k, v in SIM.settings.items():
             say(f"${k}={v:g}")
+        return "ok"
+    if line == "G92.1" or "G92" in line:
+        base, at = offsets[modes["wcs"]], end_of_planner()
+        words = dict((a, float(v)) for a, v in WORDPAT.findall(
+            line.replace("G92.1", "").replace("G92", "")))
+        for i, a in enumerate("XYZ"):
+            if line == "G92.1":
+                g92[i] = 0.0
+            elif a in words:
+                g92[i] = at[i] - base[i] - words[a]
         return "ok"
     if line == "$I":
         say("[VER:1.1h.20190830:]")
@@ -125,6 +142,22 @@ class Simulator:
         src = src.replace(head, EXTRA).replace(
             status, "|WCO:{fmt(wco)}|Ov:100,100,100"
             "{'|Pn:P' if SIM.contact else ''}>")
+        for old, new in (
+                ('    wco = offsets[modes["wcs"]]\n', "    wco = offset()\n"),
+                ("if machine else offsets[modes[\"wcs\"]]",
+                 "if machine else offset()"),
+                ("= end_of_planner()[i] - v", "= end_of_planner()[i] - v "
+                 "- g92[i]"),
+                ('say(f"[{name}:0.000,0.000,0.000]")',
+                 'say(f"[{name}:{fmt(g92 if name == \'G92\' else [0] * 3)},'
+                 '0.000]")'),
+                ("        planner.clear()\n        current = None\n"
+                 "        critical = False\n",
+                 "        planner.clear()\n        g92[:] = [0.0] * 3\n"
+                 "        current = None\n        critical = False\n")):
+            if src.count(old) != 1:
+                raise RuntimeError(f"fake-grbl.py changed: {old}")
+            src = src.replace(old, new)
         self.code = compile(re.sub(r"(?m)^import (os|select|sys)\n", "", src),
                             FAKE, "exec")
         self.server = socket.create_server(("127.0.0.1", port))

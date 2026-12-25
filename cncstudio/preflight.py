@@ -119,6 +119,13 @@ def run(engine):
             add(OK, T("Zéro pièce réglé sur X, Y et Z",
                       "Work zero set on X, Y and Z"))
 
+    if engine.connected() and engine.g92():
+        add(BLOCK, T("Zéro pièce temporaire (G92)",
+                     "Temporary work zero (G92)"),
+            T("La machine l'oublierait à la prochaine coupure. Refaites un "
+              "zéro sur n'importe quel axe : il sera enregistré pour de bon.",
+              "The machine would forget it at the next power off. Set a zero "
+              "again on any axis: it is then stored for good."))
     # --- relief
     if engine.gcode.probe.points and not engine.mapDone():
         add(BLOCK, T("Mesure du relief incomplète", "Relief not complete"),

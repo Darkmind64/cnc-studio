@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Positions, Set up (jog, zero, probe, relief) and Machine modes."""
+import time
+
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
@@ -76,6 +78,7 @@ class Jog(QWidget):
         self.engine = engine
         self.held = None
         self.key = None
+        self.target, self.sent = None, 0.0  # end of the moves sent
         grid = QGridLayout(self)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(6)
@@ -155,7 +158,31 @@ class Jog(QWidget):
     def setStep(self, v):
         self.step = v
 
+    # A move is shortened to stay within the reach of the machine, known
+    # after homing: its own soft limits are often off
+    def clip(self, d, dist):
+        e = self.engine
+        if not e.homed or not e.spaces:
+            return dist
+        if self.target is None or (e.hwState() == "Idle" and not e.sline
+                                   and e.queue.empty()
+                                   and time.time() - self.sent > 0.5):
+            self.target = [CNC.vars["m" + a] for a in "xyz"]
+        for k, a in enumerate("xyz"):
+            low, high = e.spaces[a]
+            room = (high - self.target[k] if d[k] > 0
+                    else self.target[k] - low if d[k] < 0 else dist)
+            dist = min(dist, max(room, 0.0))
+        self.sent = time.time()
+        self.target = [t + v * dist for t, v in zip(self.target, d)]
+        return dist
+
     def move(self, d, dist):
+        dist = self.clip(d, dist)
+        if dist < 0.001:
+            self.engine.setStatus(T("Fin de course atteinte",
+                                    "End of the travel"))
+            return
         feed = self.feedZ.value() if d[2] else self.feedXY.value()
         Utils.setStr("Control", "jograte", str(feed))
         self.engine.mcontrol.jog("".join(
@@ -203,6 +230,7 @@ class Jog(QWidget):
         if e.connected() and not e.running and e.mcontrol.jogStop:
             e.emptyQueue()
             e.mcontrol.jogStop()
+            self.target = None
             # again once the moves already sent are planned
             for ms in (60, 160):
                 QTimer.singleShot(ms, self.again)
