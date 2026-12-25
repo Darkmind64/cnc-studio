@@ -2,25 +2,25 @@
 import html
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QFontDatabase, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog,
-                               QFormLayout, QFrame, QHBoxLayout, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
+                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLineEdit,
                                QMainWindow, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSplitter, QStackedWidget,
+                               QPushButton, QSizePolicy, QSplitter, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 import Utils
 from CNC import CNC
 
-from . import APP, __version__, preflight, theme
+from . import APP, __version__, preflight, theme, touch
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
-from .machine import Machining, Positions, Setup
+from .machine import Machining, Positions, Readout, Setup
 from .prepare import Prepare
 from .view3d import View3D
-from .widgets import button, label, row
+from .widgets import Dialog, Duo, button, expand, label, row
 
 
 def stateText(state):
@@ -39,7 +39,7 @@ def stateText(state):
     }.get(main, state)
 
 
-class Connect(QDialog):
+class Connect(Dialog):
     def __init__(self, engine, parent):
         super().__init__(parent)
         self.engine = engine
@@ -127,7 +127,7 @@ class Connect(QDialog):
         self.accept()
 
 
-class Checks(QDialog):
+class Checks(Dialog):
     MARK = {"ok": "✓", "warn": "!", "block": "✕"}
 
     def __init__(self, results, parent):
@@ -172,7 +172,7 @@ class Checks(QDialog):
         close.setFocus()
 
 
-class Settings(QDialog):
+class Settings(Dialog):
     def __init__(self, window):
         super().__init__(window)
         self.setWindowTitle(T("Réglages", "Settings"))
@@ -193,6 +193,15 @@ class Settings(QDialog):
                 self.lang.addItem(name, code)
         self.lang.setCurrentIndex(max(0, self.lang.findData(Utils.language)))
         form.addRow(T("Thème", "Theme"), self.theme)
+        self.ui = QComboBox()
+        self.ui.addItem(T("Souris et clavier", "Mouse and keyboard"), False)
+        self.ui.addItem(T("Écran tactile", "Touch screen"), True)
+        self.ui.setCurrentIndex(int(touch.on()))
+        self.full = QCheckBox(T("Plein écran en tactile",
+                                "Full screen with touch"))
+        self.full.setChecked(Utils.getBool("Studio", "touchfull", True))
+        form.addRow(T("Interface (F11)", "Interface (F11)"), self.ui)
+        form.addRow("", self.full)
         form.addRow(T("Langue (au prochain lancement)",
                       "Language (next start)"), self.lang)
         m = window.engine.library.machine()
@@ -224,6 +233,8 @@ class Settings(QDialog):
         if self.lang.currentData() != Utils.language:
             Utils.setStr("Studio", "language", self.lang.currentData())
         self.accept()
+        Utils.setBool("Studio", "touchfull", self.full.isChecked())
+        self.window_.setTouch(self.ui.currentData())
 
     def choose(self):
         e = self.window_.engine
@@ -232,21 +243,72 @@ class Settings(QDialog):
         self.machine.setText(fullName(m) if m else T("Aucune", "None"))
 
 
+class Menu(Dialog):
+    """What the bar of the mouse interface holds, in large tiles"""
+
+    def __init__(self, w):
+        super().__init__(w)
+        self.setWindowTitle(APP)
+        e, g = w.engine, w.engine.gcode
+        lay = QVBoxLayout(self)
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        ok = e.connected()
+        idle = not e.running
+        for i, (icon, text, slot, able) in enumerate((
+                ("open", T("Ouvrir", "Open"), w.open, idle),
+                ("save", T("Enregistrer", "Save"), w.save, bool(g.blocks)),
+                ("plug", T("Déconnecter", "Disconnect") if ok
+                 else T("Connecter", "Connect"), w.connect_, True),
+                ("undo", T("Annuler", "Undo"), e.undo,
+                 idle and g.canUndo()),
+                ("redo", T("Rétablir", "Redo"), e.redo,
+                 idle and g.canRedo()),
+                ("console", T("Console", "Console"), w.showConsole, True),
+                ("theme", T("Thème clair", "Light theme") if w.dark
+                 else T("Thème sombre", "Dark theme"),
+                 lambda: w.setDark(not w.dark), True),
+                ("gear", T("Réglages", "Settings"),
+                 lambda: Settings(w).exec(), True),
+                ("mouse", T("Interface souris", "Mouse interface"),
+                 w.toggleTouch, True),
+                ("minus", T("Réduire", "Minimize"), w.showMinimized, True),
+                ("close", T("Quitter", "Quit"), w.close, True))):
+            b = expand(button(text, lambda s=slot: self.run(s), name="tile",
+                              icon=icon))
+            b.setEnabled(able)
+            grid.addWidget(b, i // 3, i % 3)
+        lay.addLayout(grid)
+        lay.addWidget(label(w.port.text(), soft=True))
+        lay.addStretch(1)
+        lay.addWidget(row(None, button(T("Fermer", "Close"), self.reject)))
+
+    def run(self, slot):
+        self.accept()
+        slot()
+
+
 class Window(QMainWindow):
     def __init__(self, app):
         super().__init__()
         self.app = app
         self.dark = Utils.getStr("Studio", "theme", "dark") != "light"
-        theme.apply(app, self.dark)
+        self.touch = self.compact = self.viewing = False
+        self.page = 0
+        self.before = None  # the mouse window: size, maximized
+        theme.apply(app, self, self.dark)
         self.engine = e = Engine()
         self.setAcceptDrops(True)
         self.resize(1360, 860)
-        self.setMinimumSize(980, 640)
+        self.setMinimumSize(*self.least())
         root = QWidget()
         lay = QVBoxLayout(root)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
-        lay.addWidget(self.top())
+        self.mouseBar, self.touchBar = self.top(), self.topTouch()
+        lay.addWidget(self.mouseBar)
+        lay.addWidget(self.touchBar)
+        self.touchBar.hide()
         self.banner = QFrame()
         self.banner.setObjectName("banner")
         b = QHBoxLayout(self.banner)
@@ -259,15 +321,16 @@ class Window(QMainWindow):
         self.banner.hide()
         lay.addWidget(self.banner)
         self.view = View3D(e)
-        left = QWidget()
+        self.left = left = QWidget()
         v = QVBoxLayout(left)
         v.setContentsMargins(0, 0, 0, 0)
         v.setSpacing(0)
         v.addWidget(self.viewBar())
         v.addWidget(self.view, 1)
+        v.addWidget(self.previewBar())
         self.console = self.makeConsole()
         v.addWidget(self.console)
-        side = QWidget()
+        self.side = side = QWidget()
         side.setObjectName("panel")
         s = QVBoxLayout(side)
         s.setContentsMargins(0, 0, 0, 0)
@@ -287,7 +350,7 @@ class Window(QMainWindow):
         s.addWidget(self.stack, 1)
         side.setMinimumWidth(380)
         side.setMaximumWidth(560)
-        split = QSplitter()
+        self.split = split = QSplitter()
         split.setHandleWidth(1)
         split.addWidget(left)
         split.addWidget(side)
@@ -311,9 +374,145 @@ class Window(QMainWindow):
                           (QKeySequence.StandardKey.Redo, e.redo)):
             QShortcut(key, self, slot)
         QShortcut(QKeySequence("Escape"), self, self.setup.jog.halt)
+        e.sig.program.connect(self.showPreview)
+        QShortcut(QKeySequence("F11"), self, self.toggleTouch)
         self.setMode(0)
         self.showProgram()
         self.showState()
+
+    # --- touch interface ---------------------------------------------------
+    def toggleTouch(self):
+        self.setTouch(not self.touch)
+
+    def setTouch(self, on):
+        """Same widgets, arranged for fingers. What is running goes on."""
+        self.setup.jog.halt() if self.setup.jog.held else None
+        full = Utils.getBool("Studio", "touchfull", True)
+        if on == self.touch and on and full != self.isFullScreen():
+            (self.showFullScreen if full else self.showNormal)()
+        if on == self.touch:
+            return
+        self.touch = on
+        self.setUpdatesEnabled(False)
+        Utils.setBool("Studio", "touch", on)
+        theme.apply(self.app, self, self.dark, on)
+        touch.set_(self, on)
+        self.mouseBar.setVisible(not on)
+        self.touchBar.setVisible(on)
+        for w in (self.dot, self.state, self.port, self.info):
+            w.setVisible(not on)
+        self.setup.setTouch(on)
+        self.prepare.program.setTouch(on)
+        self.setMinimumSize(*((640, 480) if on else self.least()))
+        if on:
+            self.before = self.normalGeometry(), self.isMaximized()
+            if full:
+                self.showFullScreen()
+                touch.border(self)
+        elif self.isFullScreen():
+            rect, maximized = self.before
+            self.showMaximized() if maximized else self.showNormal()
+            if not maximized:
+                self.setGeometry(rect)
+        self.arrange()
+        self.showState()
+        self.prepare.tools.fill()
+        self.setUpdatesEnabled(True)
+
+    def least(self):
+        room = self.app.primaryScreen().availableSize()
+        return min(980, room.width()), min(640, room.height() - 32)
+
+    def arrange(self):
+        """One page at a time below 1000 px, two side by side above"""
+        self.compact = self.touch and self.width() < 1000
+        wide = self.compact and self.width() >= 700
+        for d in self.findChildren(Duo):
+            d.setWide(wide, (2, 3) if d is self.prepare.program.duo
+                      else (3, 2) if d is self.setup.moves else (1, 1))
+        self.machining.line2.setVisible(not wide)
+        self.side.setMinimumWidth(500 if self.touch and not self.compact
+                                  else 0 if self.compact else 380)
+        self.side.setMaximumWidth(16777215 if self.compact else 560)
+        self.split.setSizes([self.width() - 500, 500] if self.touch
+                            else [950, 410])
+        self.tmodes.button(3).setVisible(self.compact)
+        self.setMode(3 if self.compact and self.viewing else self.page)
+        QTimer.singleShot(0, self.view.fit)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if self.touch and ev.size().width() != ev.oldSize().width():
+            self.arrange()
+
+    def showView(self):
+        """The view is a page of its own on a small screen"""
+        if self.compact:
+            self.setMode(3)
+
+    def showPreview(self):
+        on = self.compact and self.engine.previewCount is not None
+        if on and not self.pbar.isVisibleTo(self.left):
+            self.showView()
+        self.pbar.setVisible(on)
+
+    def previewBar(self):
+        def then(slot):
+            slot()
+            self.setMode(0)
+        form = self.prepareForm
+        self.pbar = QWidget()
+        self.pbar.setObjectName("panel")
+        lay = QHBoxLayout(self.pbar)
+        lay.setContentsMargins(10, 6, 10, 6)
+        lay.addWidget(button(T("‹ Paramètres", "‹ Parameters"),
+                             lambda: self.setMode(0)))
+        lay.addStretch(1)
+        lay.addWidget(button(T("Annuler l'aperçu", "Discard"),
+                             lambda: then(form().cancel)))
+        lay.addWidget(button(T("Garder", "Keep"),
+                             lambda: then(form().accept), primary=True))
+        self.pbar.hide()
+        return self.pbar
+
+    def prepareForm(self):
+        return self.prepare.tools.form
+
+    def topTouch(self):
+        bar = QWidget()
+        bar.setObjectName("bar")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(8, 6, 8, 6)
+        lay.setSpacing(6)
+        self.tmodes = QButtonGroup(self)
+        for i, text in enumerate((T("Préparer", "Prepare"),
+                                  T("Régler", "Set up"),
+                                  T("Usiner", "Machine"),
+                                  T("Vue", "View"))):
+            b = button(text, lambda i=i: self.setMode(i), name="mode",
+                       checkable=True)
+            b.setMinimumWidth(98)
+            self.tmodes.addButton(b, i)
+            lay.addWidget(b)
+        lay.addSpacing(6)
+        self.tState = label("", h=2, wrap=False)
+        self.tInfo = label("", soft=True, wrap=False)
+        both = QVBoxLayout()
+        both.setSpacing(0)
+        for w in (self.tState, self.tInfo):
+            w.setSizePolicy(QSizePolicy.Policy.Ignored,
+                            QSizePolicy.Policy.Preferred)
+            both.addWidget(w)
+        lay.addLayout(both, 1)
+        for icon, slot, tip in (
+                ("mouse", self.toggleTouch, T("Interface souris (F11)",
+                                              "Mouse interface (F11)")),
+                ("menu", lambda: Menu(self).exec(), T("Menu", "Menu"))):
+            b = button("", slot, name="mode", icon=icon, tip=tip)
+            b.setIconSize(QSize(26, 26))
+            b.setFixedWidth(54)
+            lay.addWidget(b)
+        return bar
 
     # --- pieces ------------------------------------------------------------
     def top(self):
@@ -333,7 +532,10 @@ class Window(QMainWindow):
             b.setMinimumWidth(96)
             self.modes.addButton(b, i)
             lay.addWidget(b)
-        lay.addSpacing(18)
+        lay.addWidget(button("", self.toggleTouch, icon="touch", flat=True,
+                             tip=T("Interface tactile (F11)",
+                                   "Touch interface (F11)")))
+        lay.addSpacing(12)
         self.file = label("", wrap=False)
         lay.addWidget(self.file)
         lay.addStretch(1)
@@ -407,14 +609,18 @@ class Window(QMainWindow):
         self.info = label("", soft=True, wrap=False)
         for w in (self.dot, self.state, self.port, self.bConnect, self.info):
             lay.addWidget(w)
+        self.readout = Readout(self.engine)
+        self.readout.hide()
+        lay.addWidget(self.readout)
         lay.addStretch(1)
         self.bGo = button(T("Démarrer", "Start"), self.start, name="go")
         self.bPause = button(T("Pause", "Pause"), self.engine.pause,
                              name="pause")
-        self.bStop = button("STOP", self.stop, name="stop", tip=T(
+        self.bStop = button("STOP", name="stop", tip=T(
             "Arrête le programme par l'USB. Ne remplace pas un arrêt "
             "d'urgence câblé.", "Stops the program over USB. It does not "
             "replace a wired emergency stop."))
+        self.bStop.pressed.connect(self.stop)
         for b in (self.bGo, self.bPause, self.bStop):
             b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
             lay.addWidget(b)
@@ -422,9 +628,15 @@ class Window(QMainWindow):
 
     # --- actions -----------------------------------------------------------
     def setMode(self, i):
-        self.modes.button(i).setChecked(True)
-        self.stack.setCurrentIndex(i)
-        self.positions.setVisible(i > 0)
+        self.viewing = i == 3
+        self.tmodes.button(i).setChecked(True)
+        if i < 3:
+            self.page = i
+            self.modes.button(i).setChecked(True)
+            self.stack.setCurrentIndex(i)
+        self.positions.setVisible(self.page > 0 and not self.touch)
+        self.left.setVisible(self.viewing or not self.compact)
+        self.side.setVisible(not self.viewing or not self.compact)
 
     def goto(self, where, name="", values=None):
         if where == "probe":
@@ -445,7 +657,7 @@ class Window(QMainWindow):
     def setDark(self, dark):
         self.dark = dark
         Utils.setStr("Studio", "theme", "dark" if dark else "light")
-        theme.apply(self.app, dark)
+        theme.apply(self.app, self, dark, self.touch)
         for b in self.findChildren(QPushButton):
             if hasattr(b, "iconName"):
                 b.setIcon(theme.icon(b.iconName))
@@ -454,6 +666,10 @@ class Window(QMainWindow):
 
     def toggleConsole(self):
         self.console.setVisible(not self.console.isVisible())
+
+    def showConsole(self):
+        self.showView()
+        self.toggleConsole()
 
     def saved(self):
         """False if the user wants to keep working on unsaved changes"""
@@ -472,7 +688,7 @@ class Window(QMainWindow):
     def open(self):
         if self.engine.running or not self.saved():
             return
-        f, _x = QFileDialog.getOpenFileName(
+        f = touch.openFile(
             self, T("Ouvrir", "Open"), Utils.getStr("File", "dir"),
             fileFilter("load"))
         if f:
@@ -483,6 +699,7 @@ class Window(QMainWindow):
             self.prepare.circuit.closed()
             self.engine.openFile(f)
             self.engine.gcode.resetModified()
+            self.showView()
             self.view.fit()
         except Exception as e:
             Utils.addException()
@@ -491,7 +708,7 @@ class Window(QMainWindow):
     def save(self):
         name = self.engine.gcode.filename
         if not name:
-            name, _x = QFileDialog.getSaveFileName(
+            name = touch.saveFile(
                 self, T("Enregistrer", "Save"), Utils.getStr("File", "dir"),
                 fileFilter("save"))
         if not name:
@@ -575,6 +792,10 @@ class Window(QMainWindow):
         self.bGo.setText(T("Reprendre", "Resume") if paused
                          else T("Démarrer", "Start"))
         self.bGo.setEnabled(paused or e.free())
+        self.tState.setText(self.state.text())
+        self.tState.setStyleSheet(f"color: {col}")
+        self.readout.setVisible(self.touch and ok)
+        self.bConnect.setVisible(not (self.touch and ok))
         self.bPause.setEnabled(ok and not paused
                                and (e.running or main in ("Run", "Jog")))
         self.bStop.setEnabled(ok)
@@ -626,6 +847,7 @@ class Window(QMainWindow):
         name = display(g.filename) or (T("Sans titre", "Untitled")
                                        if g.blocks else "")
         self.file.setText(name + (" •" if name and g.isModified() else ""))
+        self.tInfo.setText(self.file.text())
         self.bUndo.setEnabled(g.canUndo())
         self.bRedo.setEnabled(g.canRedo())
         self.bSave.setEnabled(bool(g.blocks))
@@ -647,6 +869,8 @@ class Window(QMainWindow):
             self.message(line)
 
     def message(self, text):
+        self.tInfo.setText(text)
+        self.tInfo.setToolTip(text)
         self.info.setText(self.info.fontMetrics().elidedText(
             text, Qt.TextElideMode.ElideRight, 420))
 
@@ -675,5 +899,6 @@ class Window(QMainWindow):
             ev.ignore()
             return
         self.setup.jog.halt()
+        touch.set_(self, False)
         e.shutdown()
         ev.accept()

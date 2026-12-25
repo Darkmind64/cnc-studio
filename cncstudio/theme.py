@@ -20,6 +20,8 @@ LIGHT = dict(bg="#eef1f4", panel="#ffffff", raised="#e7ebf0", hover="#d9e0e7",
 colors = dict(DARK)
 
 ICONS = {
+    "check": "M4 12l6 6L20 6",
+    "file": "M6 3h8l4 4v14H6zM14 3v4h4",
     "chevron": "M4 8l8 8 8-8",
     "open": "M3 6h6l2 2h10v11H3zM3 10h18",
     "save": "M4 4h13l3 3v13H4zM8 4v5h8V4M8 20v-6h8v6",
@@ -37,6 +39,12 @@ ICONS = {
     "fit": "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
     "import": "M12 3v12M7 10l5 5 5-5M4 20h16",
     "up": "M12 20V5M6 11l6-6 6 6", "down": "M12 4v15M6 13l6 6 6-6",
+    "touch": "M9 12V5a2 2 0 0 1 4 0v6l5 1a2 2 0 0 1 2 2c0 5-2 8-6 8h-2"
+             "c-3 0-4-2-7-7a2 2 0 0 1 3-2l1 1z",
+    "mouse": "M12 2a6 6 0 0 1 6 6v8a6 6 0 0 1-12 0V8a6 6 0 0 1 6-6zM12 6v4",
+    "menu": "M4 6h16M4 12h16M4 18h16",
+    "window": "M4 5h16v14H4zM4 9h16",
+    "minus": "M5 18h14", "close": "M5 5l14 14M19 5L5 19",
     "left": "M20 12H5M11 6l-6 6 6 6", "right": "M4 12h15M13 6l6 6-6 6",
 }
 
@@ -55,19 +63,52 @@ def icon(name, color=None, size=20):
     return QIcon(pix)
 
 
-def arrow():
-    """The arrow of the lists: a style sheet wants a file"""
+def picture(name, color, size):
+    """A style sheet wants a file"""
     import Utils
-    path = os.path.join(Utils.configDir, "arrow.png")
-    icon("chevron", colors["soft"], 12).pixmap(36, 36).save(path)
+    path = os.path.join(Utils.configDir, f"{name}.png")
+    icon(name, colors[color], size).pixmap(3 * size, 3 * size).save(path)
     return path.replace("\\", "/")
 
 
-def apply(app, dark):
+TOUCH = """
+* { font-size: 15px; }
+QLabel[h="1"] { font-size: 18px; } QLabel[h="2"] { font-size: 16px; }
+QPushButton { min-height: 34px; padding: 6px 14px; }
+QPushButton[flat="true"] { min-width: 34px; min-height: 34px;
+  padding: 6px 9px; }
+QPushButton#go, QPushButton#pause, QPushButton#stop { font-size: 18px;
+  min-height: 48px; padding: 6px 14px; }
+QPushButton#stop { padding: 6px 26px; }
+QPushButton#jog { font-size: 20px; min-height: 40px; min-width: 40px; }
+QPushButton#mode { font-size: 16px; min-height: 40px; padding: 5px 8px; }
+QPushButton#key { font-size: 22px; min-height: 44px; min-width: 44px;
+  padding: 2px; }
+QPushButton#tile { font-size: 16px; min-height: 64px; text-align: left;
+  padding: 6px 14px; }
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox { min-height: 32px; }
+QLineEdit#entry { font-size: 24px; min-height: 42px; }
+QDoubleSpinBox { min-width: 104px; }
+QComboBox::drop-down { width: 36px; }
+QComboBox QAbstractItemView::item { min-height: 44px; }
+QListWidget::item { padding: 11px 8px; }
+QTabBar::tab { font-size: 16px; padding: 12px 18px; }
+QCheckBox { spacing: 10px; min-height: 40px; }
+QCheckBox::indicator, QListWidget::indicator { width: 26px; height: 26px; }
+QScrollBar:vertical { width: 14px; }
+QDialog#pad { border: 2px solid %(accent)s; }
+"""
+
+
+def apply(app, window, dark, touch=False):
+    """The style sheet goes on the window: on the application, Qt takes ten
+    times longer to change it"""
     colors.clear()
     colors.update(DARK if dark else LIGHT)
     c = colors
-    app.setStyle("Fusion")
+    # Each of these goes through every widget again: only when it changes
+    if app.property("cncstudio") is None:
+        app.setStyle("Fusion")
     pal = QPalette()
     R = QPalette.ColorRole
     for role, key in ((R.Window, "bg"), (R.Base, "bg"),
@@ -78,8 +119,10 @@ def apply(app, dark):
                       (R.PlaceholderText, "soft"), (R.ToolTipBase, "panel"),
                       (R.ToolTipText, "text")):
         pal.setColor(role, QColor(c[key]))
-    app.setPalette(pal)
-    app.setStyleSheet("""
+    if app.property("cncstudio") != dark:
+        app.setPalette(pal)
+    app.setProperty("cncstudio", bool(dark))
+    window.setStyleSheet("""
 * { font-size: 13px; }
 QWidget#panel, QWidget#bar, QScrollArea#panel { background: %(panel)s; }
 QScrollArea { border: 0; }
@@ -123,6 +166,10 @@ QComboBox QAbstractItemView { background: %(panel)s; border: 1px solid
   %(line)s; }
 QListWidget, QTreeWidget { background: %(bg)s; border: 1px solid %(line)s;
   border-radius: 7px; outline: 0; }
+QCheckBox::indicator, QListWidget::indicator { width: 16px; height: 16px;
+  border: 1px solid %(soft)s; border-radius: 4px; background: %(bg)s; }
+QCheckBox::indicator:checked, QListWidget::indicator:checked {
+  background: %(accent)s; image: url("%(check)s"); }
 QListWidget::item { padding: 6px; border-radius: 5px; }
 QListWidget::item:selected { background: %(accent)s; color: %(onaccent)s; }
 QTabWidget::pane { border: 0; }
@@ -142,4 +189,6 @@ QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar::handle:vertical { background: %(line)s; border-radius: 5px;
   min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-""" % dict(c, arrow=arrow()))
+""" % dict(
+        c, arrow=picture("chevron", "soft", 12),
+        check=picture("check", "onaccent", 14)) + (TOUCH % c if touch else ""))

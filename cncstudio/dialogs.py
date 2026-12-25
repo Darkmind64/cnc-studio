@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Windows of the libraries: machines and cutters."""
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QHBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QMessageBox, QSpinBox,
                                QVBoxLayout, QWidget)
@@ -10,7 +10,7 @@ from PySide6.QtCore import Qt
 from . import library
 from .i18n import N, T
 from .library import grbl
-from .widgets import button, label, number, row
+from .widgets import Dialog, button, label, number, row
 
 
 def fullName(m):
@@ -24,7 +24,7 @@ def describe(m):
     return N(text)
 
 
-class Machines(QDialog):
+class Machines(Dialog):
     def __init__(self, engine, parent):
         super().__init__(parent)
         self.engine, self.lib = engine, engine.library
@@ -215,7 +215,7 @@ class Machines(QDialog):
             self.accept()
 
 
-class Cutters(QDialog):
+class Cutters(Dialog):
     def __init__(self, engine, parent):
         super().__init__(parent)
         self.engine, self.lib = engine, engine.library

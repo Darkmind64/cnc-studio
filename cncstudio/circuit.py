@@ -3,15 +3,15 @@
 import os
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
-                               QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QComboBox, QSpinBox,
+                               QVBoxLayout)
 
 import Utils
 
-from . import library, passes, theme
+from . import library, passes, theme, touch
 from .dialogs import cutterBox
 from .i18n import N, T
-from .widgets import Panel, button, card, clear, label, number, row
+from .widgets import Duo, Panel, button, card, clear, label, number, row
 
 
 class CircuitTab(Panel):
@@ -51,7 +51,7 @@ class CircuitTab(Panel):
         self.side.currentIndexChanged.connect(lambda _i: self.rescan())
         items.append(row((label(T("Face gravée", "Engraved side")), 1),
                          self.side))
-        self.add(card(*items))
+        files = card(*items)
 
         lib = engine.library
 
@@ -74,7 +74,7 @@ class CircuitTab(Panel):
         self.tabs.setValue(4)
         self.tabs.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
         self.wide = label(soft=True)
-        self.add(card(
+        self.add(Duo([files], [card(
             label(T("Réglages", "Settings"), h=2),
             row((label(T("Gravure", "Engraving")), 1), (self.engraver, 2)),
             row((label(T("Profondeur de gravure", "Engraving depth")), 1),
@@ -83,7 +83,7 @@ class CircuitTab(Panel):
             row((label(T("Découpe", "Cut-out")), 1), (self.outliner, 2)),
             row((label(T("Épaisseur de la plaque", "Board thickness")), 1),
                 self.board),
-            row((label(T("Attaches", "Tabs")), 1), self.tabs)))
+            row((label(T("Attaches", "Tabs")), 1), self.tabs))]))
         self.build = self.add(button(
             T("Préparer les passages", "Prepare the passes"), self.make,
             primary=True))
@@ -99,7 +99,7 @@ class CircuitTab(Panel):
 
     # --- files
     def folder(self):
-        d = QFileDialog.getExistingDirectory(
+        d = touch.openFolder(
             self, T("Dossier de fabrication de KiCad", "KiCad plot folder"),
             Utils.getStr("Studio", "pcbdir"))
         if d:
@@ -116,7 +116,7 @@ class CircuitTab(Panel):
             self.openFolder(self.dir)
 
     def choose(self, key):
-        f, _x = QFileDialog.getOpenFileName(
+        f = touch.openFile(
             self, "", Utils.getStr("Studio", "pcbdir"), self.FILTERS[key])
         if f:
             self.files[key] = f

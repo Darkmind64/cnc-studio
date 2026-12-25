@@ -5,13 +5,14 @@ import math
 
 import numpy as np
 from OpenGL import GL
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from CNC import CNC
 
+from . import touch
 from .i18n import N, T
 from .theme import colors
 from .toolpath import CUT, RAPID, travel
@@ -62,6 +63,8 @@ class View3D(QOpenGLWidget):
         self.showMap = True
         self.mouse = None
         self._fitted = False
+        self.fingers = None  # middle and spread of two fingers
+        self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
         self.over = Overlay(self)
         engine.sig.program.connect(self.reload)
         engine.sig.state.connect(self.moved)
@@ -178,6 +181,47 @@ class View3D(QOpenGLWidget):
         self.yaw, self.pitch = self.VIEWS[name]
         self.fit()
 
+    def event(self, e):
+        """One finger turns the view, two move and zoom it"""
+        t, E = e.type(), QEvent.Type
+        if t not in (E.TouchBegin, E.TouchUpdate, E.TouchEnd, E.TouchCancel):
+            return super().event(e)
+        at = [p.position() for p in e.points()
+              if p.state() != p.State.Released]
+        if t in (E.TouchEnd, E.TouchCancel) or not at:
+            self.mouse = self.fingers = None
+        elif len(at) == 1:
+            if self.mouse is not None and self.fingers is None:
+                self.turn(at[0] - self.mouse)
+            self.mouse, self.fingers = at[0], None
+        else:
+            d = at[1] - at[0]
+            now = ((at[0] + at[1]) / 2, max(math.hypot(d.x(), d.y()), 1.0))
+            if self.fingers:
+                self.pan(now[0] - self.fingers[0])
+                self.zoom(now[0], now[1] / self.fingers[1])
+            self.fingers = now
+        e.accept()
+        return True
+
+    def turn(self, d):
+        self.yaw = (self.yaw - d.x() * 0.5) % 360
+        self.pitch = max(-90.0, min(90.0, self.pitch + d.y() * 0.5))
+        self.update()
+
+    def pan(self, d):
+        r, u, _f = self.axes()
+        self.center -= (r * d.x() - u * d.y()) / self.scale
+        self.update()
+
+    def zoom(self, p, k):
+        r, u, _f = self.axes()
+        dx, dy = p.x() - self.width() / 2, self.height() / 2 - p.y()
+        new = max(0.02, min(2000.0, self.scale * k))
+        self.center += (r * dx + u * dy) * (1 / self.scale - 1 / new)
+        self.scale = new
+        self.update()
+
     def mousePressEvent(self, e):
         self.mouse = e.position()
 
@@ -187,25 +231,15 @@ class View3D(QOpenGLWidget):
         d = e.position() - self.mouse
         self.mouse = e.position()
         if e.buttons() & Qt.MouseButton.LeftButton:
-            self.yaw = (self.yaw - d.x() * 0.5) % 360
-            self.pitch = max(-90.0, min(90.0, self.pitch + d.y() * 0.5))
+            self.turn(d)
         else:
-            r, u, _f = self.axes()
-            self.center -= (r * d.x() - u * d.y()) / self.scale
-        self.update()
+            self.pan(d)
 
     def mouseReleaseEvent(self, e):
         self.mouse = None
 
     def wheelEvent(self, e):
-        k = 1.0015 ** e.angleDelta().y()
-        r, u, _f = self.axes()
-        p = e.position()
-        dx, dy = p.x() - self.width() / 2, self.height() / 2 - p.y()
-        new = max(0.02, min(2000.0, self.scale * k))
-        self.center += (r * dx + u * dy) * (1 / self.scale - 1 / new)
-        self.scale = new
-        self.update()
+        self.zoom(e.position(), 1.0015 ** e.angleDelta().y())
 
     # --- drawing -----------------------------------------------------------
     def initializeGL(self):
@@ -380,7 +414,9 @@ class View3D(QOpenGLWidget):
         p.setPen(QColor(colors["soft"]))
         text = []
         if not len(self.engine.path.seg):
-            text.append(T("Ouvrez ou glissez un fichier ici",
+            text.append(T("Ouvrez un fichier avec le menu",
+                          "Open a file from the menu") if touch.on() else
+                        T("Ouvrez ou glissez un fichier ici",
                           "Open or drop a file here"))
         if self.engine.connected() and not self.engine.table() \
                 and str(CNC.vars.get("grbl_22", "0"))[:1] not in ("0", ""):

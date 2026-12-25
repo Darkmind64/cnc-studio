@@ -10,14 +10,16 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, REPO)
 os.environ["CNCSTUDIO_CONFIG"] = tempfile.mkdtemp()
 
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
 from cncstudio.bootstrap import load  # noqa: E402
 
 Utils = load()
 from CNC import CNC  # noqa: E402
-from cncstudio import catalog, preflight  # noqa: E402
+from cncstudio import catalog, preflight, touch  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
 from cncstudio.window import Window  # noqa: E402
@@ -496,6 +498,172 @@ class Studio(unittest.TestCase):
         e.library.machineId = ""
         e.library.apply()
         e.close()
+
+    def touchScreen(self, width, height):
+        Utils.setBool("Studio", "touchfull", False)
+        self.w.setTouch(True)
+        self.w.resize(width, height)
+        self.assertTrue(wait(lambda: self.w.width() == width
+                             and self.w.height() == height))
+        wait(lambda: False, 0.1)
+
+    def modal(self, act, answer):
+        """Runs act, which opens a window, and answer in that window"""
+        seen = []
+
+        def look():
+            d = qt.activeModalWidget()
+            if d is None:
+                return QTimer.singleShot(20, look)
+            seen.append(d)
+            try:
+                answer(d)
+            finally:
+                d.close()
+        QTimer.singleShot(20, look)
+        act()
+        self.assertTrue(wait(lambda: seen))
+        return seen[0]
+
+    def test_9n_touch_fits_small_screens(self):
+        w = self.w
+        w.openFile(SAMPLE)
+        self.e.gcode.resetModified()
+        self.connect()
+        for size in ((800, 600), (1024, 768)):
+            self.touchScreen(*size)
+            self.assertEqual(w.compact, size[0] < 1000)
+            w.setMode(1)
+            w.setup.setCurrentIndex(0)
+            wait(lambda: False, 0.1)
+            self.assertEqual(
+                w.setup.movePanel.verticalScrollBar().maximum(), 0)
+            for b in (*w.setup.jog.buttons, *w.setup.zeros, w.bGo, w.bPause,
+                      w.bStop, w.tmodes.button(0)):
+                self.assertGreaterEqual(min(b.width(), b.height()), 48,
+                                        b.text())
+                at = b.mapTo(w, b.rect().bottomRight())
+                self.assertTrue(w.rect().contains(at), b.text())
+        w.setTouch(False)
+        self.assertTrue(w.mouseBar.isVisible())
+        self.assertTrue(w.view.isVisible() and w.stack.isVisible())
+
+    def test_9o_switch_while_a_program_runs(self):
+        w, e = self.w, self.e
+        w.openFile(SAMPLE)
+        e.gcode.resetModified()
+        self.connect()
+        done = []
+        e.sig.finished.connect(done.append)
+        e.start()
+        self.assertTrue(wait(lambda: e._acked > 10))
+        Utils.setBool("Studio", "touchfull", False)
+        seen = []
+        w.activateWindow()
+        self.assertTrue(wait(w.isActiveWindow, 5))
+        for on in (True, False, True, False):
+            QTest.keyClick(w, Qt.Key.Key_F11)
+            self.assertTrue(wait(lambda: w.touch == on, 3))
+            seen.append(e.running)
+        self.assertTrue(wait(lambda: done, 90))
+        self.assertTrue(seen[0], seen)  # the program outlives a switch
+        self.assertEqual((done, self.failures), ([True], []))
+
+    def test_9p_pads(self):
+        w = self.w
+        self.touchScreen(800, 600)
+        w.setMode(1)
+        w.setup.setCurrentIndex(1)
+        wait(lambda: False, 0.1)
+        field = w.setup.plate
+        field.setValue(10)
+
+        def tap():
+            QTest.mouseClick(field.lineEdit(), Qt.MouseButton.LeftButton)
+
+        def type_(d):
+            keys = {b.text(): b for b in d.findChildren(QPushButton)}
+            for k in "5" + T(",", ".") + "25":
+                keys[k].click()
+            self.assertEqual(d.value(), 5.25)
+            keys["C"].click()
+            self.assertFalse(d.bOk.isEnabled())
+            keys["9"].click(), keys["9"].click(), keys["9"].click()
+            self.assertFalse(d.bOk.isEnabled())  # above the range
+            keys["C"].click(), keys["7"].click()
+            d.bOk.click()
+        self.modal(tap, type_)
+        self.assertTrue(wait(lambda: field.value() == 7))
+        field.setValue(10)
+
+        def files(d):
+            names = [d.list.item(i).text() for i in range(d.list.count())]
+            self.assertIn("sample.gcode", names)
+            self.assertFalse(d.bOk.isEnabled())
+            d.tapped(d.list.item(names.index("sample.gcode")))
+            d.bOk.click()
+        found = []
+        self.modal(lambda: found.append(touch.openFile(
+            w, "", os.path.dirname(SAMPLE), "G-code (*.ngc *.gcode)")), files)
+        self.assertEqual(found, [SAMPLE])
+        w.setTouch(False)
+        tap()  # the mouse interface opens nothing
+        wait(lambda: False, 0.2)
+        self.assertIsNone(qt.activeModalWidget())
+
+    def test_9q_stop_with_another_finger(self):
+        w, jog = self.w, self.w.setup.jog
+        self.connect()
+        self.touchScreen(800, 600)
+        w.setMode(1)
+        w.setup.setCurrentIndex(0)
+        wait(lambda: False, 0.1)
+        jog.setStep(None)
+        plus = next(b for b in jog.buttons if b.text() == "X+")
+        dev = QTest.createTouchDevice()
+        start = CNC.vars["mx"]
+        d = -1 if start > -20 else 1
+        plus = plus if d > 0 else next(b for b in jog.buttons
+                                       if b.text() == "X−")
+        QTest.touchEvent(w, dev).press(0, plus.rect().center(),
+                                       plus).commit()
+        self.assertTrue(wait(lambda: abs(CNC.vars["mx"] - start) > 1, 5))
+        stops = []
+        w.engine.stopRun = lambda: stops.append(1)
+        try:
+            QTest.touchEvent(w, dev).stationary(0).press(
+                1, w.bStop.rect().center(), w.bStop).commit()
+        finally:
+            del w.engine.stopRun
+        self.assertEqual(stops, [1])
+        self.assertIsNone(jog.held)
+        QTest.touchEvent(w, dev).release(0, plus.rect().center(),
+                                         plus).release(
+            1, w.bStop.rect().center(), w.bStop).commit()
+        self.assertTrue(wait(lambda: idle(w)))
+        # sliding off a button stops too
+        QTest.touchEvent(w, dev).press(0, plus.rect().center(),
+                                       plus).commit()
+        self.assertIsNotNone(jog.held)
+        QTest.touchEvent(w, dev).move(0, plus.rect().bottomRight()
+                                      + QPoint(90, 90), plus).commit()
+        self.assertIsNone(jog.held)
+        QTest.touchEvent(w, dev).release(0, plus.rect().bottomRight()
+                                         + QPoint(90, 90), plus).commit()
+        self.assertTrue(wait(lambda: idle(w)))
+        # two fingers zoom the view
+        w.setMode(3)
+        wait(lambda: False, 0.2)
+        v, before = w.view, w.view.scale
+        c = v.rect().center()
+        QTest.touchEvent(v, dev).press(0, c - QPoint(40, 0), v).press(
+            1, c + QPoint(40, 0), v).commit()
+        QTest.touchEvent(v, dev).move(0, c - QPoint(80, 0), v).move(
+            1, c + QPoint(80, 0), v).commit()
+        self.assertAlmostEqual(v.scale / before, 2, 1)
+        QTest.touchEvent(v, dev).release(0, c, v).release(1, c, v).commit()
+        jog.setStep(1.0)
+        w.setTouch(False)
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library

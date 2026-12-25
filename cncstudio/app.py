@@ -27,10 +27,14 @@ def main(argv=None):
     app.setApplicationVersion(__version__)
     app.setWindowIcon(QIcon(os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "cncstudio.ico")))
-    load()
+    Utils = load()
     from .window import Window
     w = Window(app)
     w.show()
+    size = app.primaryScreen().size()
+    small = size.width() <= 1024 or size.height() <= 768
+    if "--selftest" not in argv and Utils.getBool("Studio", "touch", small):
+        w.setTouch(True)
     if "--selftest" in argv:
         from .selftest import run
         sys.exit(run(app, w, argv[argv.index("--selftest") + 1:]))

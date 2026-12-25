@@ -61,6 +61,9 @@ def run(app, w, args):
         wait("program", lambda: done)
         assert done == [True]
         assert w.view.program, "no OpenGL"
+        for on in (True, False):
+            w.setTouch(on)
+            wait(f"touch interface {on}", lambda: w.touch == on)
         assert not failures, failures
         print("SELFTEST OK", flush=True)
         code = 0

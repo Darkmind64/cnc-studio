@@ -5,7 +5,7 @@ import time
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
-                               QLabel, QProgressBar, QPushButton, QSpinBox,
+                               QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QSpinBox,
                                QTabWidget,
                                QWidget)
 
@@ -14,7 +14,7 @@ from CNC import CNC, WCS
 
 from . import theme
 from .i18n import N, T
-from .widgets import Panel, button, card, expand, label, number, row, rule
+from .widgets import Duo, Panel, button, card, expand, label, number, row, rule
 
 
 class Positions(QWidget):
@@ -95,7 +95,7 @@ class Jog(QWidget):
             b.released.connect(self.release)
             grid.addWidget(b, r, c)
             self.buttons.append(b)
-        stop = expand(button("■", self.halt, name="jog", tip=T(
+        self.stop = stop = expand(button("■", self.halt, name="jog", tip=T(
             "Arrêter le déplacement", "Stop the move")))
         grid.addWidget(stop, 1, 1)
         grid.setColumnMinimumWidth(3, 14)
@@ -141,6 +141,13 @@ class Jog(QWidget):
             lambda s: s != Qt.ApplicationState.ApplicationActive
             and self.release(force=True))
         self.update_()
+
+    def setTouch(self, on):
+        self.keys.setChecked(False)
+        self.keys.setVisible(not on)
+        V = QSizePolicy.Policy
+        for b in (*self.buttons, self.stop):
+            b.setSizePolicy(V.Expanding, V.Expanding if on else V.Fixed)
 
     def allowed(self):
         e = self.engine
@@ -261,6 +268,35 @@ class Jog(QWidget):
         return True
 
 
+class Readout(QWidget):
+    """The three positions in a line, for the touch interface"""
+
+    def __init__(self, engine):
+        super().__init__()
+        self.engine = engine
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        self.work = {}
+        for a in "xyz":
+            v = QLabel("–")
+            v.setFont(QFontDatabase.systemFont(
+                QFontDatabase.SystemFont.FixedFont))
+            v.setAlignment(Qt.AlignmentFlag.AlignRight
+                           | Qt.AlignmentFlag.AlignVCenter)
+            v.setMinimumWidth(86)
+            v.setStyleSheet("font-size: 21px; font-weight: 700")
+            name = label(a.upper(), True, 2, wrap=False)
+            pair = row(name, (v, 1), spacing=3)
+            lay.addWidget(pair)
+            self.work[a] = v
+        engine.sig.state.connect(self.show_)
+
+    def show_(self):
+        for a, v in self.work.items():
+            v.setText(N(f"{CNC.vars['w' + a]:.2f}"))
+
+
 class Setup(QTabWidget):
     def __init__(self, engine):
         super().__init__()
@@ -277,9 +313,13 @@ class Setup(QTabWidget):
 
     def movePage(self):
         p = Panel()
-        self.jog = p.add(Jog(self.engine))
-        p.add(rule())
+        self.jog = Jog(self.engine)
         e = self.engine
+        self.zeros = [expand(button(f"{a.upper()} = 0",
+                                    lambda a=a: e.setZero(a)))
+                      for a in "xyz"]
+        self.axes = row(*self.zeros)
+        self.axes.hide()
         self.xy = button(T("Zéro X et Y", "Zero X and Y"),
                          lambda: e.setZero("xy"))
         self.goto = button(T("Aller à X0 Y0", "Go to X0 Y0"), self.goZero,
@@ -290,9 +330,14 @@ class Setup(QTabWidget):
                               self.trace, tip=T(
             "Parcourt l'encombrement à la hauteur de sécurité",
             "Goes around the program at the safe height"))
-        p.add(row((expand(self.xy), 1), (expand(self.goto), 1)))
-        p.add(row((expand(self.home), 1), (expand(self.outline), 1)))
+        self.line = rule()
+        self.moves = p.add(Duo([self.jog], [
+            self.line, self.axes,
+            row((expand(self.xy), 1), (expand(self.goto), 1)),
+            row((expand(self.home), 1), (expand(self.outline), 1))],
+            fill=True))
         p.end()
+        self.movePanel = p
         return p
 
     def probePage(self):
@@ -308,6 +353,7 @@ class Setup(QTabWidget):
         self.pfeed = number(Utils.getFloat("Studio", "probefeed", 50.0), 1,
                             1000, 0, 10, " mm/min")
         self.back = number(5, 0.5, 50, 1)
+        fields = []
         for text, w, key in (
                 (T("Épaisseur du palpeur", "Plate thickness"), self.plate,
                  "plate"),
@@ -318,17 +364,17 @@ class Setup(QTabWidget):
                  self.back, "probeback")):
             w.valueChanged.connect(
                 lambda v, key=key: Utils.setStr("Studio", key, str(v)))
-            p.add(row((label(text), 1), w))
+            fields.append(row((label(text), 1), w))
         self.contact = label()
         self.tested = False
-        p.add(card(label(T("Test du palpeur", "Plate test"), h=2),
+        test = (card(label(T("Test du palpeur", "Plate test"), h=2),
                    label(T("Touchez l'outil avec le palpeur : le contact doit "
                            "s'afficher ici avant de palper.",
                            "Touch the tool with the plate: the contact must "
                            "show here before probing."), soft=True),
                    self.contact, self.fakeButton()))
-        self.probe = p.add(button(T("Palper", "Probe"), self.probeZ,
-                                  primary=True))
+        self.probe = button(T("Palper", "Probe"), self.probeZ, primary=True)
+        p.add(Duo(fields, [test, self.probe]))
         p.end()
         return p
 
@@ -350,29 +396,43 @@ class Setup(QTabWidget):
                       "suivra ensuite le relief.",
                       "Measures the height at several points. The program "
                       "then follows the relief."), soft=True))
-        self.area = p.add(label())
+        self.area = label()
         self.nx, self.ny = QSpinBox(), QSpinBox()
         for w, v in ((self.nx, 5), (self.ny, 5)):
             w.setRange(2, 50)
             w.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
             w.setValue(v)
             w.valueChanged.connect(lambda _v: self.showMap())
-        p.add(row((label(T("Points en X et Y", "Points in X and Y")), 1),
-                  self.nx, self.ny))
         self.up = number(1.0, 0.2, 20, 1, 0.5)
         self.down = number(1.0, 0.1, 10, 1, 0.5)
-        p.add(row((label(T("Hauteur entre les points",
-                           "Height between points")), 1), self.up))
-        p.add(row((label(T("Descente sous le zéro", "Down below zero")), 1),
-                  self.down))
         self.scan = button(T("Mesurer", "Measure"), self.runMap, primary=True)
         self.forget = button(T("Effacer", "Clear"), self.clearMap)
-        p.add(row(self.scan, self.forget, None))
-        self.bar = p.add(QProgressBar())
+        self.bar = QProgressBar()
         self.bar.setTextVisible(False)
-        self.result = p.add(label())
+        self.result = label()
+        p.add(Duo([
+            self.area,
+            row((label(T("Points en X et Y", "Points in X and Y")), 1),
+                self.nx, self.ny),
+            row((label(T("Hauteur entre les points",
+                         "Height between points")), 1), self.up),
+            row((label(T("Descente sous le zéro", "Down below zero")), 1),
+                self.down)],
+            [row(self.scan, self.forget, None), self.bar, self.result]))
         p.end()
         return p
+
+    def setTouch(self, on):
+        """Larger pad, no keyboard, a zero for each axis: the positions are
+        shown at the bottom of the window"""
+        self.movePanel.still = on  # held buttons must not scroll the page
+        self.jog.setTouch(on)
+        self.axes.setVisible(on)
+        self.line.setVisible(not on)
+        self.movePanel.fill(on)
+        V = QSizePolicy.Policy
+        for b in (self.xy, self.goto, self.home, self.outline, *self.zeros):
+            b.setSizePolicy(V.Expanding, V.Expanding if on else V.Fixed)
 
     # --- actions
     def ready(self):
@@ -432,7 +492,7 @@ class Setup(QTabWidget):
     def update_(self):
         ok = self.ready()
         contact = "P" in str(CNC.vars.get("pins", ""))
-        for b in (self.xy, self.goto, self.home):
+        for b in (self.xy, self.goto, self.home, *self.zeros):
             b.setEnabled(ok)
         alarm = self.engine.connected() and self.engine.hwState() in (
             "Alarm", "ALARM")
@@ -493,16 +553,16 @@ class Machining(Panel):
     def __init__(self, engine):
         super().__init__()
         self.engine = engine
-        self.title = self.add(label(h=1))
-        self.bar = self.add(QProgressBar())
+        self.title = label(h=1)
+        self.bar = QProgressBar()
         self.bar.setTextVisible(False)
-        self.time = self.add(label(soft=True))
+        self.time = label(soft=True)
         self.line = label(wrap=True)
         self.line.setFont(QFontDatabase.systemFont(
             QFontDatabase.SystemFont.FixedFont))
-        self.add(self.line)
-        self.add(rule())
         self.value = {}
+        self.line2 = rule()  # not between two columns
+        right = [self.line2]
         for kind, text, steps in (
                 ("Feed", T("Avance", "Feed"), (-10, -1, 1, 10)),
                 ("Spindle", T("Broche", "Spindle"), (-10, -1, 1, 10))):
@@ -514,21 +574,23 @@ class Machining(Panel):
                   for s in steps]
             bs.append(expand(button("100", name="jog",
                                     slot=lambda k=kind: self.change(k, 0))))
-            self.add(row((label(text, h=2), 1), now, v))
-            self.add(row(*bs, spacing=6))
+            right.append(row((label(text, h=2), 1), now, v))
+            right.append(row(*bs, spacing=6))
         v = label("100 %", h=2, wrap=False)
         self.value["Rapid"] = v, label()
-        self.add(row((label(T("Déplacements rapides", "Rapid moves"), h=2),
-                      1), v))
-        self.add(row(*[expand(button(f"{p} %", name="jog", slot=lambda p=p:
+        right.append(row((label(T("Déplacements rapides", "Rapid moves"),
+                                h=2), 1), v))
+        right.append(row(*[expand(button(f"{p} %", name="jog", slot=lambda p=p:
                        engine.setOverride("Rapid", p)))
                        for p in (25, 50, 100)], spacing=6))
         self.nextText = label()
         self.nextButton = button(T("Afficher ce passage", "Show this pass"),
                                  self.goNext, primary=True)
-        self.nextCard = self.add(card(
+        self.nextCard = card(
             label(T("Passage terminé", "Pass done"), h=2), self.nextText,
-            row(self.nextButton, None)))
+            row(self.nextButton, None))
+        self.add(Duo([self.title, self.bar, self.time, self.line,
+                      self.nextCard], right))
         self.nextCard.hide()
         self.end()
         engine.sig.finished.connect(self.showNext)

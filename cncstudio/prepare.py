@@ -4,7 +4,7 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QStackedWidget, QTabWidget,
                                QVBoxLayout, QWidget)
@@ -12,11 +12,11 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
 import Utils
 from CNC import CNC
 
-from . import catalog
+from . import catalog, touch
 from .circuit import CircuitTab
 from .dialogs import Cutters, cutterBox
 from .i18n import N, T
-from .widgets import Panel, button, card, clear, label, number, row
+from .widgets import Duo, Panel, button, card, clear, label, number, row
 
 
 class ToolForm(Panel):
@@ -106,13 +106,14 @@ class ToolForm(Panel):
             edit.textChanged.connect(put)
 
             def browse():
-                f, _x = QFileDialog.getOpenFileName(self, "", edit.text())
+                f = touch.openFile(self, "", edit.text())
                 if f:
                     edit.setText(f)
             return row((edit, 1), button("…", browse, tip=T(
                 "Choisir un fichier", "Choose a file")))
         if t in ("float", "mm", "int"):
             w = QLineEdit("" if value in ("", None) else f"{float(value):g}")
+            w.setProperty("numeric", True)
 
             def parse(text):
                 try:
@@ -240,6 +241,7 @@ class ToolsTab(QStackedWidget):
             return "".join(c for c in unicodedata.normalize("NFD", s.lower())
                            if unicodedata.category(c) != "Mn")
         clear(self.list)
+        wide = self.width() > 700
         find = plain(self.search.text()).split()
         rows = {}
         for tool in self.engine.tools.pluginList():
@@ -268,7 +270,9 @@ class ToolsTab(QStackedWidget):
                         Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                     lay.addWidget(w)
                 b.setAccessibleName(name)
-                b.setFixedHeight(76 if len(text) > 50 else 58)
+                b.setFixedHeight(66 if touch.on() and wide else
+                                 86 if touch.on() else
+                                 76 if len(text) > 50 else 58)
                 self.list.addWidget(b)
         if not rows:
             self.list.addWidget(label(T("Aucun outil trouvé.",
@@ -288,13 +292,11 @@ class ProgramTab(QWidget):
         lay.setContentsMargins(16, 16, 16, 16)
         lay.setSpacing(10)
         self.info = label(soft=True)
-        lay.addWidget(self.info)
         self.list = QListWidget()
         self.list.setSelectionMode(
             QListWidget.SelectionMode.ExtendedSelection)
         self.list.itemSelectionChanged.connect(self.selected)
         self.list.itemChanged.connect(self.toggled)
-        lay.addWidget(self.list, 2)
         g = engine.gcode
         self.tools = [
             button("", self.move(g.orderUpBlockUndo, -1), icon="up",
@@ -303,21 +305,38 @@ class ProgramTab(QWidget):
                    tip=T("Descendre", "Move down")),
             button(T("Dupliquer", "Duplicate"), self.duplicate),
             button(T("Supprimer", "Delete"), self.delete)]
-        lay.addWidget(row(*self.tools, None))
-        lay.addWidget(label(T("G-code du bloc", "G-code of the block"), h=2))
+        self.all = button(T("Tout / aucun", "All / none"), self.selectAll)
+        self.all.hide()
         self.edit = QPlainTextEdit()
         self.edit.setFont(QFontDatabase.systemFont(
             QFontDatabase.SystemFont.FixedFont))
         self.edit.textChanged.connect(
             lambda: self.apply.setEnabled(not self.loading))
-        lay.addWidget(self.edit, 3)
         self.apply = button(T("Appliquer les modifications",
                               "Apply the changes"), self.applyText,
                             primary=True)
         self.apply.setEnabled(False)
-        lay.addWidget(row(self.apply, None))
+        self.duo = Duo(
+            [self.info, (self.list, 1), row(*self.tools, self.all, None)],
+            [label(T("G-code du bloc", "G-code of the block"), h=2),
+             (self.edit, 1), row(self.apply, None)], fill=True)
+        self.duo.setWide(False, (2, 3))
+        lay.addWidget(self.duo)
         engine.sig.program.connect(self.fill)
         engine.sig.running.connect(lambda r: self.setEnabled(not r))
+
+    def setTouch(self, on):
+        """Without Ctrl, a tap adds a block or removes it"""
+        M = QListWidget.SelectionMode
+        self.list.setSelectionMode(M.MultiSelection if on
+                                   else M.ExtendedSelection)
+        self.all.setVisible(on)
+
+    def selectAll(self):
+        if self.list.selectedIndexes():
+            self.list.clearSelection()
+        else:
+            self.list.selectAll()
 
     def fill(self):
         e = self.engine
