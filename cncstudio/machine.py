@@ -3,7 +3,8 @@
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
-                               QLabel, QProgressBar, QSpinBox, QTabWidget,
+                               QLabel, QProgressBar, QPushButton, QSpinBox,
+                               QTabWidget,
                                QWidget)
 
 import Utils
@@ -297,11 +298,22 @@ class Setup(QTabWidget):
                            "s'afficher ici avant de palper.",
                            "Touch the tool with the plate: the contact must "
                            "show here before probing."), soft=True),
-                   self.contact))
+                   self.contact, self.fakeButton()))
         self.probe = p.add(button(T("Palper", "Probe"), self.probeZ,
                                   primary=True))
         p.end()
         return p
+
+    def fakeButton(self):
+        def press(on):
+            if self.engine.simulator:
+                self.engine.simulator.contact = on
+        self.fake = QPushButton(T("Maintenir : simuler le contact",
+                                  "Hold: simulate the contact"))
+        self.fake.pressed.connect(lambda: press(True))
+        self.fake.released.connect(lambda: press(False))
+        self.fake.hide()
+        return self.fake
 
     def mapPage(self):
         p = Panel()
@@ -393,6 +405,7 @@ class Setup(QTabWidget):
         self.home.setEnabled(ok or alarm)
         box = self.engine.path.cutBounds()
         self.outline.setEnabled(ok and box is not None)
+        self.fake.setVisible(self.engine.simulator is not None)
         if contact:
             self.tested = True
         if not self.engine.connected():

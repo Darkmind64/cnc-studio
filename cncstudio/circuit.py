@@ -2,7 +2,7 @@
 """Prepare > Printed circuit: files, settings, then one pass per cutter."""
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
                                QSpinBox, QVBoxLayout)
 
@@ -170,7 +170,8 @@ class CircuitTab(Panel):
         e.passCutter = None
         if made:
             self.load(made[0])
-            self.window().view.fit()
+            QTimer.singleShot(50, lambda: self.verticalScrollBar().setValue(
+                self.verticalScrollBar().maximum()))
         self.fill()
 
     def load(self, p):
@@ -183,6 +184,7 @@ class CircuitTab(Panel):
         e.passCutter = p.cutter["name"]
         passes.show(e, p)
         e.gcode.resetModified()
+        self.window().view.fit()
         self.fill()
 
     def closed(self):

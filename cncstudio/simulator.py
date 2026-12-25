@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""A simulated GRBL, to try CNC Studio with no machine and for its tests.
+
+tests/fake/fake-grbl.py of bCNC, run in a thread behind a local TCP port,
+with in addition: the settings of $$, homing, the pin of the probe, and a
+probe that touches a tilted plate. Moves are 10 times faster than real.
+"""
+import os
+import re
+import socket
+import sys
+import threading
+
+from .bootstrap import ROOT
+
+FAKE = os.path.join(ROOT, "tests", "fake", "fake-grbl.py")
+SETTINGS = {13: 0, 20: 0, 22: 1, 30: 10000, 32: 0, 110: 2000, 111: 2000,
+            112: 500, 130: 300, 131: 200, 132: 60}
+EXTRA = '''
+def surface(x, y):
+    """Machine Z of the plate"""
+    ox, oy, _oz = offsets[modes["wcs"]]
+    return -20.0 + 0.004 * (x - ox) - 0.006 * (y - oy)
+
+
+def finish():
+    global current
+    if current is not None:
+        if current[0] is not None:
+            pos[:] = current[0]
+        current = None
+    elif planner:
+        move, _t = planner.popleft()
+        if move is not None:
+            pos[:] = move
+
+
+def execute_line(line):
+    if line == "$$":
+        for k, v in SIM.settings.items():
+            say(f"${k}={v:g}")
+        return "ok"
+    if line.startswith("$H"):
+        r = _execute_line(line)
+        pos[:] = [1 - SIM.settings[130], 1 - SIM.settings[131], -1.0]
+        return r
+    if "G38" in line and not alarm:
+        while planner or current:  # after the moves before
+            finish()
+        if "G91" in line:
+            modes["distance"] = 91
+        words = dict((a, float(v)) for a, v in WORDPAT.findall(
+            line.replace("G38.2", "")))
+        end = target(words, modes["distance"] == 91)
+        z = surface(pos[0], pos[1])
+        if end[2] > z:
+            return _execute_line(line)  # no contact: alarm
+        pos[2] = z
+        say(f"[PRB:{fmt(pos)}:1]")
+        return "ok"
+    return _execute_line(line)
+
+
+def _execute_line(line):'''
+
+
+class _Link:
+    """What the script uses of os, select and sys, on a socket"""
+    path = os.path
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.stdout = self
+        self.data, self.closed = bytearray(), False
+        self.more = threading.Event()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        while not self.closed:
+            try:
+                d = self.conn.recv(4096)
+            except OSError:
+                d = b""
+            self.data.extend(d)
+            self.closed = self.closed or not d
+            self.more.set()
+
+    def select(self, _r, _w, _x, timeout=0):
+        if not self.data and not self.closed:
+            self.more.wait(timeout)
+        self.more.clear()
+        return ([0] if self.data or self.closed else []), [], []
+
+    def read(self, _fd, n):
+        d = bytes(self.data[:n])
+        del self.data[:n]
+        return d
+
+    def write(self, text):
+        try:
+            self.conn.sendall(text.encode())
+        except OSError:
+            self.closed = True
+
+    def flush(self):
+        pass
+
+
+class Simulator:
+    def __init__(self, port=0):
+        self.settings = dict(SETTINGS)
+        self.contact = False  # the plate touches the tool
+        with open(FAKE, encoding="utf-8") as f:
+            src = f.read()
+        head = "\ndef execute_line(line):"
+        status = "|WCO:{fmt(wco)}>"
+        if src.count(head) != 1 or status not in src:
+            raise RuntimeError("fake-grbl.py changed")
+        src = src.replace(head, EXTRA).replace(
+            status, "|WCO:{fmt(wco)}|Ov:100,100,100"
+            "{'|Pn:P' if SIM.contact else ''}>")
+        self.code = compile(re.sub(r"(?m)^import (os|select|sys)\n", "", src),
+                            FAKE, "exec")
+        self.server = socket.create_server(("127.0.0.1", port))
+        self.port = self.server.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    @property
+    def url(self):
+        return f"socket://127.0.0.1:{self.port}"
+
+    def like(self, machine):
+        """Same travel, spindle and switches as a machine of the library"""
+        self.settings = dict(SETTINGS)
+        if machine:
+            self.settings.update({
+                22: int(machine["homing"] is not False),
+                30: machine["rpm"] or 10000, 130: machine["x"],
+                131: machine["y"], 132: machine["z"]})
+
+    def _serve(self):
+        while True:
+            try:
+                conn, _a = self.server.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._run, args=(conn,),
+                             daemon=True).start()
+
+    def _run(self, conn):
+        link = _Link(conn)
+        try:
+            exec(self.code, {"__name__": "__main__", "SIM": self, "os": link,
+                             "select": link, "sys": link})
+        finally:
+            conn.close()
+
+    def close(self):
+        self.server.close()
+
+
+if __name__ == "__main__":
+    sim = Simulator(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
+    print(sim.url, flush=True)
+    threading.Event().wait()

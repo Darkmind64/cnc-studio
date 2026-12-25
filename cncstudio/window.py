@@ -3,7 +3,7 @@ import html
 import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QFontDatabase, QKeySequence, QShortcut
+from PySide6.QtGui import QFontDatabase, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog,
                                QFormLayout, QFrame, QHBoxLayout, QLineEdit,
                                QMainWindow, QMessageBox, QPlainTextEdit,
@@ -15,7 +15,7 @@ from CNC import CNC
 
 from . import APP, __version__, preflight, theme
 from .dialogs import Machines, describe, fullName
-from .engine import Engine, display, fileFilter, ports
+from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
 from .machine import Machining, Positions, Setup
 from .prepare import Prepare
@@ -98,6 +98,8 @@ class Connect(QDialog):
         self.port.clear()
         for dev, text in ports():
             self.port.addItem(f"{dev}  {text}", dev)
+        self.port.addItem(T("Machine simulée (pour essayer)",
+                            "Simulated machine (to try)"), SIMULATED)
         last = Utils.getStr("Connection", "port")
         i = self.port.findData(last)
         if i >= 0:
@@ -244,7 +246,7 @@ class Window(QMainWindow):
         b.setContentsMargins(16, 8, 16, 8)
         self.bannerText = label()
         self.bannerButton = button(T("Déverrouiller", "Unlock"),
-                                   self.unlock, icon="unlock")
+                                   self.unlock)
         b.addWidget(self.bannerText, 1)
         b.addWidget(self.bannerButton)
         self.banner.hide()
@@ -548,7 +550,9 @@ class Window(QMainWindow):
         self.dot.setStyleSheet(f"color: {col}; font-size: 16px")
         self.state.setText(stateText(CNC.vars["state"] if not e._noReply
                                      else state))
-        self.port.setText(f"{e.controller}, {display(e.serial.port)}"
+        self.port.setText(T("machine simulée", "simulated machine")
+                          if e.simulator else
+                          f"{e.controller}, {display(e.serial.port)}"
                           if ok and getattr(e.serial, "port", None) else "")
         self.bConnect.setText(T("Déconnecter", "Disconnect") if ok
                               else T("Connecter la machine",
@@ -586,6 +590,7 @@ class Window(QMainWindow):
             text = e._msg
         alarm = main in ("Alarm", "ALARM")
         self.bannerText.setText(text)
+        self.bannerButton.setIcon(theme.icon("unlock") if alarm else QIcon())
         self.bannerButton.setText(T("Déverrouiller", "Unlock") if alarm
                                   else T("Palper Z", "Probe Z") if hint
                                   else "OK")

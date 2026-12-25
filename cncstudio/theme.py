@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Colours, style sheet and icons, for the dark and the light theme."""
+import os
+
 from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtSvg import QSvgRenderer
@@ -18,6 +20,7 @@ LIGHT = dict(bg="#eef1f4", panel="#ffffff", raised="#e7ebf0", hover="#d9e0e7",
 colors = dict(DARK)
 
 ICONS = {
+    "chevron": "M4 8l8 8 8-8",
     "open": "M3 6h6l2 2h10v11H3zM3 10h18",
     "save": "M4 4h13l3 3v13H4zM8 4v5h8V4M8 20v-6h8v6",
     "undo": "M9 5L4 10l5 5M4 10h10a6 6 0 0 1 0 12h-3",
@@ -50,6 +53,14 @@ def icon(name, color=None, size=20):
     p.end()
     pix.setDevicePixelRatio(3)
     return QIcon(pix)
+
+
+def arrow():
+    """The arrow of the lists: a style sheet wants a file"""
+    import Utils
+    path = os.path.join(Utils.configDir, "arrow.png")
+    icon("chevron", colors["soft"], 12).pixmap(36, 36).save(path)
+    return path.replace("\\", "/")
 
 
 def apply(app, dark):
@@ -106,7 +117,8 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
   selection-color: %(onaccent)s; }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDoubleSpinBox:focus,
 QPlainTextEdit:focus { border-color: %(accent)s; }
-QComboBox::drop-down { border: 0; width: 22px; }
+QComboBox::drop-down { border: 0; width: 24px; }
+QComboBox::down-arrow { image: url("%(arrow)s"); width: 12px; height: 12px; }
 QComboBox QAbstractItemView { background: %(panel)s; border: 1px solid
   %(line)s; }
 QListWidget, QTreeWidget { background: %(bg)s; border: 1px solid %(line)s;
@@ -130,4 +142,4 @@ QScrollBar:vertical { background: transparent; width: 10px; }
 QScrollBar::handle:vertical { background: %(line)s; border-radius: 5px;
   min-height: 30px; }
 QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
-""" % c)
+""" % dict(c, arrow=arrow()))

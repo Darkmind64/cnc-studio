@@ -15,7 +15,10 @@ from ToolsPage import Tools
 
 from .i18n import T
 from .library import Library
+from .simulator import Simulator
 from .toolpath import Toolpath
+
+SIMULATED = "sim"  # port of the simulated machine
 
 
 class Signals(QObject):
@@ -84,6 +87,7 @@ class Engine(Sender):
 
     def __init__(self):
         super().__init__()
+        self.simulator = None
         self.sig = Signals()
         self.editor = Selection(self)
         self.tools = Tools(self.gcode)
@@ -234,7 +238,14 @@ class Engine(Sender):
     def openPort(self, device, baud, controller):
         self.controllerSet(controller)
         self.zeroed.clear()
-        self.open(device, baud)
+        for k in [k for k in CNC.vars if k.startswith("grbl_")]:
+            del CNC.vars[k]  # of the machine before
+        address = device
+        if device == SIMULATED:
+            self.simulator = Simulator()
+            self.simulator.like(self.library.machine())
+            address = self.simulator.url
+        self.open(address, baud)
         self.sendGCode("$$")
         Utils.addSection("Connection")
         Utils.setStr("Connection", "port", device)
@@ -244,6 +255,9 @@ class Engine(Sender):
 
     def close(self):
         super().close()
+        if self.simulator:
+            self.simulator.close()
+            self.simulator = None
         self.zeroed.clear()
         self.zCutter = None
         self.sig.state.emit()
@@ -395,8 +409,9 @@ class Engine(Sender):
 
 def ports():
     from serial.tools import list_ports
-    return [(p.device, p.description or "") for p in
-            sorted(list_ports.comports(), key=lambda p: p.device)]
+    found = sorted(list_ports.comports(),
+                   key=lambda p: (p.vid is None, p.device))  # USB first
+    return [(p.device, p.description or "") for p in found]
 
 
 def fileFilter(mode):

@@ -1,7 +1,5 @@
 """CNC Studio on a simulated GRBL. Needs PySide6 and a display (xvfb)."""
 import os
-import socket
-import subprocess
 import sys
 import tempfile
 import time
@@ -21,10 +19,10 @@ Utils = load()
 from CNC import CNC  # noqa: E402
 from cncstudio import catalog, preflight  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
+from cncstudio.simulator import Simulator  # noqa: E402
 from cncstudio.window import Window  # noqa: E402
 
 SAMPLE = os.path.join(REPO, "unittests", "screenshot", "sample.gcode")
-PIN = os.path.join(os.environ["CNCSTUDIO_CONFIG"], "pin")
 
 
 def wait(cond, seconds=20):
@@ -46,13 +44,7 @@ def idle(w):
 class Studio(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            cls.port = s.getsockname()[1]
-        cls.sim = subprocess.Popen(
-            [sys.executable, os.path.join(HERE, "sim.py"), str(cls.port)],
-            stdout=subprocess.PIPE, env=dict(os.environ, PIN_FILE=PIN))
-        cls.sim.stdout.readline()
+        cls.sim = Simulator()
         cls.w = Window(qt)
         cls.failures = []
         cls.w.failed = lambda a, b: cls.failures.append((a, b))
@@ -64,9 +56,7 @@ class Studio(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.w.engine.shutdown()
-        cls.sim.kill()
-        cls.sim.wait()
-        cls.sim.stdout.close()
+        cls.sim.close()
 
     def setUp(self):
         self.e = self.w.engine
@@ -74,7 +64,7 @@ class Studio(unittest.TestCase):
 
     def connect(self):
         if not self.e.connected():
-            self.e.openPort(f"socket://127.0.0.1:{self.port}", 115200,
+            self.e.openPort(self.sim.url, 115200,
                             "GRBL1")
         self.assertTrue(wait(lambda: idle(self.w)
                              and "grbl_132" in CNC.vars))
@@ -180,10 +170,10 @@ class Studio(unittest.TestCase):
         self.connect()
         s = self.w.setup
         self.assertFalse(s.probe.isEnabled())  # plate not tested yet
-        open(PIN, "w").close()
+        self.sim.contact = True
         self.assertTrue(wait(lambda: s.tested))
         self.assertFalse(s.probe.isEnabled())  # still touching
-        os.unlink(PIN)
+        self.sim.contact = False
         self.assertTrue(wait(s.probe.isEnabled))
         s.plate.setValue(12.0)
         s.dist.setValue(60)
@@ -352,6 +342,20 @@ class Studio(unittest.TestCase):
         d.use()
         self.assertEqual(CNC.vars["diameter"], 1.5)
         self.assertEqual(e.tools["EndMill"].label().split()[1], "Essai")
+
+    def test_9g_simulator_of_the_application(self):
+        e = self.e
+        e.close()
+        e.library.setMachine("cubiko")
+        e.openPort("sim", 115200, "GRBL1")
+        self.assertTrue(e.simulator)
+        self.assertTrue(wait(lambda: idle(self.w)
+                             and CNC.vars.get("grbl_130") == "145"))
+        self.assertEqual(e.library.differences(), [])
+        self.w.setup.update_()
+        self.assertFalse(self.w.setup.fake.isHidden())
+        e.close()
+        self.assertIsNone(e.simulator)
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library
