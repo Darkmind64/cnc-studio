@@ -374,7 +374,7 @@ class Studio(unittest.TestCase):
             return " / ".join(t for lv, t, _d in preflight.run(e)
                               if lv != "ok")
         french = Utils.language == "fr"
-        self.assertIn("F" if not french else "avance", program(
+        self.assertIn("feed" if not french else "avance", program(
             "G21G90", "G0Z1", "G1Z-1", "X10"))
         self.assertIn("rapide" if french else "Rapid", program(
             "G21G90", "M3S1000", "G1Z-1F100", "G0X10", "G1X20"))
