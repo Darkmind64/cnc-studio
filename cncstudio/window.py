@@ -4,7 +4,7 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QButtonGroup, QComboBox, QDialog, QFileDialog,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog,
                                QFormLayout, QFrame, QHBoxLayout, QLineEdit,
                                QMainWindow, QMessageBox, QPlainTextEdit,
                                QPushButton, QSplitter, QStackedWidget,
@@ -208,7 +208,14 @@ class Settings(QDialog):
             f"{APP} {__version__}, based on bCNC {Utils.__version__} by "
             "Vasilis Vlachoudis, Tomas Mudrunka and contributors. GPL "
             "version 2."), soft=True))
-        lay.addWidget(row(None, button(T("Annuler", "Cancel"), self.reject),
+        lay.addWidget(row(button(
+            T("Copier le diagnostic", "Copy the diagnostic"),
+            lambda: QApplication.clipboard().setText(
+                window.engine.diagnostic()), tip=T(
+                "Réglages de la machine et derniers messages, à joindre à un "
+                "problème", "Settings of the machine and last messages, for "
+                "a problem report")), None,
+            button(T("Annuler", "Cancel"), self.reject),
                           button(T("Enregistrer", "Save"), self.save,
                                  primary=True)))
 
@@ -537,7 +544,10 @@ class Window(QMainWindow):
     def sendCommand(self):
         text = self.entry.text().strip()
         if text and self.engine.connected():
-            self.engine.submit([text], sandbox=True)
+            if text.upper() == "$H":
+                self.engine.home()
+            else:
+                self.engine.submit([text], sandbox=True)
             self.entry.clear()
 
     # --- display -----------------------------------------------------------

@@ -14,7 +14,7 @@ import threading
 from .bootstrap import ROOT
 
 FAKE = os.path.join(ROOT, "tests", "fake", "fake-grbl.py")
-SETTINGS = {13: 0, 20: 0, 22: 1, 30: 10000, 32: 0, 110: 2000, 111: 2000,
+SETTINGS = {13: 0, 20: 0, 22: 1, 23: 3, 30: 10000, 32: 0, 110: 2000, 111: 2000,
             112: 500, 130: 300, 131: 200, 132: 60}
 EXTRA = '''
 def surface(x, y):
@@ -40,9 +40,14 @@ def execute_line(line):
         for k, v in SIM.settings.items():
             say(f"${k}={v:g}")
         return "ok"
+    if line == "$I":
+        say("[VER:1.1h.20190830:]")
+        say("[OPT:V" + ("Z" if SIM.positive else "") + ",15,128]")
+        return "ok"
     if line.startswith("$H"):
         r = _execute_line(line)
-        pos[:] = [1 - SIM.settings[130], 1 - SIM.settings[131], -1.0]
+        pos[:] = ([0.0, 0.0, 0.0] if SIM.positive else
+                  [1 - SIM.settings[130], 1 - SIM.settings[131], -1.0])
         return r
     if "G38" in line and not alarm:
         while planner or current:  # after the moves before
@@ -109,6 +114,7 @@ class _Link:
 class Simulator:
     def __init__(self, port=0):
         self.settings = dict(SETTINGS)
+        self.positive = False  # zero of X and Y at the switches
         self.contact = False  # the plate touches the tool
         with open(FAKE, encoding="utf-8") as f:
             src = f.read()
@@ -132,6 +138,7 @@ class Simulator:
     def like(self, machine):
         """Same travel, spindle and switches as a machine of the library"""
         self.settings = dict(SETTINGS)
+        self.positive = True  # as the Genmitsu machines
         if machine:
             self.settings.update({
                 22: int(machine["homing"] is not False),

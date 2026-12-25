@@ -362,6 +362,12 @@ class Setup(QTabWidget):
         if not box:
             return
         (x0, y0, _z), (x1, y1, _t) = box
+        beyond = self.engine.outside(*box, axes="xy")
+        if beyond:
+            self.engine.sig.failed.emit(
+                T("Le programme sort de la course",
+                  "The program leaves the travel"), ", ".join(beyond))
+            return
         self.engine.job = "trace"
         lines = ["G90G21"]
         if CNC.vars["wz"] < CNC.vars["safe"]:

@@ -65,6 +65,7 @@ class View3D(QOpenGLWidget):
         self.over = Overlay(self)
         engine.sig.program.connect(self.reload)
         engine.sig.state.connect(self.moved)
+        engine.sig.homed.connect(self.located)
         engine.sig.probe.connect(self.update)
         engine.sig.progress.connect(lambda *_a: self.recolor())
         engine.sig.running.connect(lambda _r: self.recolor())
@@ -75,6 +76,11 @@ class View3D(QOpenGLWidget):
         self.update()
 
     recolor = reload
+
+    def located(self):
+        if not len(self.engine.path.seg):
+            self.fit()
+        self.moved()
 
     def moved(self):
         self.update()
@@ -147,8 +153,10 @@ class View3D(QOpenGLWidget):
 
     def fit(self):
         box = self.engine.path.cutBounds()
-        lo, hi = box if box else (np.zeros(3), np.array(
-            [min(CNC.travel_x, 200), min(CNC.travel_y, 200), 0.0]))
+        if not box:
+            a, b = self.area()
+            box = np.array([*a, 0.0]), np.array([*b, 0.0])
+        lo, hi = box
         self.center = (lo + hi) / 2
         r, u, _f = self.axes()
         corners = np.array([[x, y, z] for x in (lo[0], hi[0])
@@ -222,19 +230,41 @@ class View3D(QOpenGLWidget):
         GL.glLineWidth(width)
         GL.glDrawArrays(mode, 0, n)
 
-    def _grid(self):
+    def area(self):
+        """What the grid covers: the table once located, else the program,
+        else a surface of the size of the machine"""
+        table, box = self.engine.table(), self.engine.path.cutBounds()
+        if table:
+            return table[0][:2], table[1][:2]
+        if box:
+            step = self.step()
+            return ([math.floor((v - step) / step) * step for v in box[0][:2]],
+                    [math.ceil((v + step) / step) * step for v in box[1][:2]])
+        return [0.0, 0.0], [travel("x"), travel("y")]
+
+    def step(self):
         step = 10.0
         while step * self.scale < 14:
             step *= 5 if str(step)[0] == "1" else 2
-        box = self.engine.path.cutBounds()
-        lo, hi = box if box else (np.zeros(3), np.array([100.0, 100.0, 0]))
-        x0, y0 = (math.floor((v - step) / step) * step for v in lo[:2])
-        x1, y1 = (math.ceil((v + step) / step) * step for v in hi[:2])
+        return step
+
+    def _grid(self):
+        step = self.step()
+        (x0, y0), (x1, y1) = self.area()
         c, out = rgba("grid"), []
-        for x in np.arange(x0, x1 + step / 2, step):
+        for x in np.arange(math.ceil(x0 / step) * step, x1 + 1e-6, step):
             out += [[x, y0, 0, *c], [x, y1, 0, *c]]
-        for y in np.arange(y0, y1 + step / 2, step):
+        for y in np.arange(math.ceil(y0 / step) * step, y1 + 1e-6, step):
             out += [[x0, y, 0, *c], [x1, y, 0, *c]]
+        if self.engine.table():
+            c = rgba("warn", 0.8)
+            pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+            out += [[*p, 0, *c] for a, b in zip(pts, pts[1:])
+                    for p in (a, b)]
+            c = rgba("panel", 0.9)
+            self._upload("table", np.array([[*pts[k], 0, *c]
+                                            for k in (0, 1, 2, 0, 2, 3)]))
+            self._draw("table", GL.GL_TRIANGLES)
         size = 40 / self.scale
         for d, name in (((1, 0, 0), "#f0575f"), ((0, 1, 0), "#35c27a"),
                         ((0, 0, 1), "#4a8dff")):
@@ -242,19 +272,6 @@ class View3D(QOpenGLWidget):
             q = [q.redF(), q.greenF(), q.blueF(), 1.0]
             out += [[0, 0, 0, *q], [*(size * v for v in d), *q]]
         self._upload("grid", np.array(out))
-
-    # Machine limits around the work, known once connected and homed
-    def _limits(self):
-        if not self.engine.connected() or \
-                str(CNC.vars.get("grbl_22", "0"))[:1] in ("0", ""):
-            return
-        c, z = rgba("warn", 0.6), 0.0
-        x1, y1 = -CNC.vars["wcox"], -CNC.vars["wcoy"]
-        x0, y0 = x1 - travel("x"), y1 - travel("y")
-        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
-        self._upload("limits", np.array(
-            [[*p, z, *c] for a, b in zip(pts, pts[1:]) for p in (a, b)]))
-        self._draw("limits", GL.GL_LINES, 1.5)
 
     def _map(self):
         probe = self.engine.gcode.probe
@@ -311,7 +328,6 @@ class View3D(QOpenGLWidget):
             self._buffers()
         self._grid()
         self._draw("grid", GL.GL_LINES, 1.0 * ratio)
-        self._limits()
         self._map()
         self._draw("path", GL.GL_LINES, 1.8 * ratio)
         GL.glDisableVertexAttribArray(0)
@@ -345,9 +361,16 @@ class View3D(QOpenGLWidget):
             if (q - o).manhattanLength() > 12:
                 p.setPen(QColor(colors["soft"]))
                 p.drawText(q + QPointF(3, 4), name)
+        p.setPen(QColor(colors["soft"]))
+        text = []
         if not len(self.engine.path.seg):
-            p.setPen(QColor(colors["soft"]))
-            p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter,
-                       T("Ouvrez ou glissez un fichier ici",
-                         "Open or drop a file here"))
+            text.append(T("Ouvrez ou glissez un fichier ici",
+                          "Open or drop a file here"))
+        if self.engine.connected() and not self.engine.table() \
+                and str(CNC.vars.get("grbl_22", "0"))[:1] not in ("0", ""):
+            text.append(T("Faites « Origine machine » pour situer le plateau",
+                          "Use “Home” to locate the table"))
+        p.drawText(self.rect().adjusted(0, 0, 0, -14),
+                   Qt.AlignmentFlag.AlignHCenter
+                   | Qt.AlignmentFlag.AlignBottom, "\n".join(text))
         p.end()

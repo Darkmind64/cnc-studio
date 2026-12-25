@@ -3,6 +3,7 @@
 application (gcode, editor, tools, refresh...)."""
 import os
 import time
+from collections import deque
 from queue import Empty
 
 from PySide6.QtCore import QObject, QTimer, Signal
@@ -16,7 +17,7 @@ from ToolsPage import Tools
 from .i18n import T
 from .library import Library
 from .simulator import Simulator
-from .toolpath import Toolpath
+from .toolpath import Toolpath, reported, travel
 
 SIMULATED = "sim"  # port of the simulated machine
 
@@ -32,6 +33,7 @@ class Signals(QObject):
     failed = Signal(str, str)       # title, text
     finished = Signal(bool)         # a program ended, True when complete
     zero = Signal()                 # work zero or relief changed
+    homed = Signal()                # the table is now located
 
 
 class Selection:
@@ -108,6 +110,12 @@ class Engine(Sender):
         self.zCutter = None     # cutter in place when Z was last zeroed
         self.mapMoved = False   # X or Y zero changed since the relief
         self.aborted = False
+        self.homed = False      # homing done since the connection
+        self.spaces = {}        # axis: lowest and highest machine position
+        self.options = ""       # build options GRBL reports with $I
+        self._homing = None     # [start, status reports to wait for]
+        self._reports = 0
+        self.recent = deque(maxlen=80)
         self.library = Library(self)
         CNC.vars["state"] = NOT_CONNECTED
         self.lastProcessedPath = 0
@@ -245,8 +253,11 @@ class Engine(Sender):
             self.simulator = Simulator()
             self.simulator.like(self.library.machine())
             address = self.simulator.url
+        self.homed, self.spaces, self.options = False, {}, ""
+        self._homing = None
         self.open(address, baud)
         self.sendGCode("$$")
+        self.mcontrol.viewBuild()
         Utils.addSection("Connection")
         Utils.setStr("Connection", "port", device)
         Utils.setStr("Connection", "baud", str(baud))
@@ -260,7 +271,103 @@ class Engine(Sender):
             self.simulator = None
         self.zeroed.clear()
         self.zCutter = None
+        self.homed, self.spaces, self._homing = False, {}, None
         self.sig.state.emit()
+
+    # --- machine space -----------------------------------------------------
+    # After homing, GRBL counts from -travel to 0 whatever the corner, or
+    # (built with HOMING_FORCE_SET_ORIGIN, as on the Genmitsu machines) from
+    # 0 at the switches. $23 tells the axes that home toward their low end.
+    def home(self, event=None):
+        self.homed, self.spaces = False, {}
+        self._homing = [time.time(), None]
+        super().home()
+
+    def status(self, state):
+        self._reports += 1
+        super().status(state)
+
+    def error(self, line, failed=None, alarm=False):
+        # The refresh of the offsets, sent when a move ends, is refused if
+        # the next one has started: it is asked again after that one
+        if not alarm and str(failed or "").strip() == "$#" \
+                and line.strip().endswith(":8"):
+            self.log.put((Sender.MSG_RECEIVE, line))
+            return
+        if alarm and line.strip().split(":")[-1] not in ("2", "4", "5"):
+            self.homed, self.spaces = False, {}  # the position is lost
+        super().error(line, failed, alarm)
+
+    def _checkHoming(self, now):
+        start, reports = self._homing
+        if now - start < 0.3 or self.sline or not self.queue.empty():
+            return
+        if reports is None:  # done: wait for its position
+            self._homing[1] = self._reports + 2
+        elif self._reports >= reports:
+            self._homing = None
+            if self.hwState() == "Idle":
+                self.homed = True
+                self.spaces = self._findSpaces()
+                self.sig.homed.emit()
+                self.sig.state.emit()
+
+    def _findSpaces(self):
+        try:
+            mask = int(float(CNC.vars.get("grbl_23") or 0))
+        except ValueError:
+            mask = 0
+        out = {}
+        for i, a in enumerate("xyz"):
+            size = travel(a)
+            if not mask >> i & 1:
+                out[a] = -size, 0.0
+                continue
+            full = reported(a) or size
+            if CNC.vars["m" + a] > -full / 2:  # zero at the switch
+                out[a] = 0.0, size
+            else:
+                out[a] = -full, size - full
+        return out
+
+    def table(self):
+        """Reach of the machine in work coordinates: low, high, or None"""
+        if not self.homed or not self.spaces:
+            return None
+        return ([self.spaces[a][0] - CNC.vars["wco" + a] for a in "xyz"],
+                [self.spaces[a][1] - CNC.vars["wco" + a] for a in "xyz"])
+
+    def outside(self, low, high, axes="xyz"):
+        """How far a box goes beyond the reach, as texts"""
+        t, out = self.table(), []
+        if t is None:
+            return out
+        for k, a in enumerate("xyz"):
+            if a not in axes:
+                continue
+            if low[k] < t[0][k] - 0.01:
+                out.append(f"{a.upper()}-: {t[0][k] - low[k]:.1f} mm")
+            if high[k] > t[1][k] + 0.01:
+                out.append(f"{a.upper()}+: {high[k] - t[1][k]:.1f} mm")
+        return out
+
+    def diagnostic(self):
+        """Text to join to a problem report"""
+        from . import __version__
+        m = self.library.machine()
+        v = CNC.vars
+        rows = [f"CNC Studio {__version__}, bCNC {Utils.__version__}",
+                f"Machine: {m and m['brand'] + ' ' + m['name']}",
+                f"Controller: {self.controller} {v.get('version')} "
+                f"[{self.options}] {v['state']}",
+                f"Homed: {self.homed} {self.spaces}",
+                *(f"{n}: " + " ".join(f"{v[p + a]:.3f}" for a in "xyz")
+                  for n, p in (("Machine", "m"), ("Work", "w"),
+                               ("Offset", "wco"))),
+                " ".join(f"${k[5:]}={v[k]}" for k in sorted(
+                    (k for k in v if k.startswith("grbl_")),
+                    key=lambda k: (len(k), k))), "", *self.recent]
+        return "\n".join(rows)
 
     def setZero(self, axes):
         z = self.relief(CNC.vars["wx"], CNC.vars["wy"])
@@ -349,12 +456,18 @@ class Engine(Sender):
                 kind, line = self.log.get_nowait()
             except Empty:
                 break
+            text = str(line).strip()
+            if text.startswith("[OPT:"):
+                self.options = text[5:-1]
             if kind in self.KINDS:
+                self.recent.append(f"{self.KINDS[kind]}: {text}")
                 self.sig.log.emit(self.KINDS[kind], str(line).rstrip("\n"))
         try:
             self.feed()
         except Exception:
             Utils.addException()
+        if self._homing:
+            self._checkHoming(now)
         if self._posUpdate:
             self._posUpdate = False
             self._pause = "Hold" in CNC.vars["state"] or self._toolChange

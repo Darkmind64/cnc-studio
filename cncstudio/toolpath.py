@@ -121,15 +121,21 @@ class Toolpath:
         return p.min(0).astype(float), p.max(0).astype(float)
 
 
+def reported(axis):
+    """Travel GRBL reports, None before"""
+    try:
+        return float(CNC.vars.get("grbl_" + dict(x="130", y="131",
+                                                 z="132")[axis]))
+    except (TypeError, ValueError):
+        return None
+
+
 profile = False  # a machine of the library is chosen
 
 
 def travel(axis):
     """Travel of the machine: the shorter of the profile and of GRBL"""
-    value = CNC.vars.get("grbl_" + {"x": "130", "y": "131", "z": "132"}[axis])
-    try:
-        value = float(value)
-        return (min(value, float(getattr(CNC, "travel_" + axis))) if profile
-                else value)
-    except (TypeError, ValueError):
-        return float(getattr(CNC, "travel_" + axis))
+    value, own = reported(axis), float(getattr(CNC, "travel_" + axis))
+    if value is None:
+        return own
+    return min(value, own) if profile else value

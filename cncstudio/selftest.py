@@ -47,7 +47,7 @@ def run(app, w, args):
         e.openPort("sim", 115200, "GRBL1")
         wait("connection", lambda: idle() and "grbl_130" in CNC.vars)
         e.home()
-        wait("homing", lambda: CNC.vars["mx"] < -50 and idle())
+        wait("homing", lambda: e.homed and idle())
         e.sendGCode("G53G90G21G0Z-20")
         wait("move", lambda: CNC.vars["mz"] == -20 and idle())
         e.setZero("xyz")

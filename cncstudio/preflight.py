@@ -80,15 +80,8 @@ def run(engine):
                      f"{travel(a.lower()):.0f} mm" for a in big))
     elif engine.connected():
         homing = number("22")
-        if homing:  # machine space of GRBL: -travel to 0
-            outside = []
-            for k, a in enumerate("xyz"):
-                wco = CNC.vars["wco" + a]
-                low, high = box[0][k] + wco, box[1][k] + wco
-                if low < -travel(a) - TOL:
-                    outside.append(f"{a.upper()}-: {-travel(a) - low:.1f} mm")
-                if high > TOL:
-                    outside.append(f"{a.upper()}+: {high:.1f} mm")
+        if engine.table():
+            outside = engine.outside(*box)
             if outside:
                 add(BLOCK, T("Le programme sort de la course",
                              "The program leaves the travel"),
@@ -96,6 +89,11 @@ def run(engine):
             else:
                 add(OK, T("Le programme tient dans la course",
                           "The program fits the travel"))
+        elif homing:
+            add(WARN, T("Course non vérifiable", "Travel can't be checked"),
+                T("Faites « Origine machine » pour que le logiciel situe le "
+                  "plateau.", "Use “Home” so the program can locate the "
+                  "table."))
         else:
             add(WARN, T("Course non vérifiable", "Travel can't be checked"),
                 T("Sans prise d'origine machine ($22=0), seule la taille est "

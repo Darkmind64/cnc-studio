@@ -104,7 +104,7 @@ class Studio(unittest.TestCase):
         e = self.e
         self.connect()
         e.home()
-        wait(lambda: CNC.vars["mx"] < -200)
+        self.assertTrue(wait(lambda: e.homed and idle(self.w)))
         self.w.openFile(SAMPLE)
         e.setZero("xyz")
         self.assertTrue(wait(lambda: idle(self.w)
@@ -356,6 +356,52 @@ class Studio(unittest.TestCase):
         self.assertFalse(self.w.setup.fake.isHidden())
         e.close()
         self.assertIsNone(e.simulator)
+
+    def test_9h_the_table_is_where_the_machine_is(self):
+        e = self.e
+        old = self.sim.positive
+        for positive in (False, True):
+            e.close()
+            e.library.machineId = ""
+            e.library.apply()
+            self.sim.positive = positive
+            self.connect()
+            self.assertIsNone(e.table())  # not homed yet
+            e.home()
+            self.assertTrue(wait(lambda: e.homed and idle(self.w)))
+            self.assertEqual("Z" in e.options, positive)
+            e.setZero("xyz")
+            self.assertTrue(wait(lambda: idle(self.w) and not any(
+                CNC.vars["w" + a] for a in "xyz")))
+            low, high = e.table()
+            # home is front left: the table is on the positive side
+            margin = 0 if positive else 1
+            for got, want in zip(low[:2] + high[:2], [
+                    -margin, -margin, 300 - margin, 200 - margin]):
+                self.assertAlmostEqual(got, want, 3)
+            self.assertAlmostEqual(high[2], margin, 3)
+            self.assertAlmostEqual(low[2], margin - 60, 3)
+            self.assertEqual(e.outside([0, 0, -1], [100, 50, 0]), [])
+            self.assertTrue(e.outside([-50, 0, -1], [0, 50, 0]))
+            self.assertIn("Homed: True", e.diagnostic())
+            # the shorter travel of the profile starts at the switches
+            e.library.setMachine("cubiko")
+            e.home()
+            self.assertTrue(wait(lambda: e.homed and idle(self.w)))
+            low, high = e.table()
+            self.assertAlmostEqual(low[0], -margin, 3)
+            self.assertAlmostEqual(high[0], 145 - margin, 3)
+        self.sim.positive = old
+        e.close()
+
+    def test_9i_late_refresh_is_not_an_error(self):
+        self.connect()
+        self.e.clearError()
+        self.e.error("error:8", "$#\n")
+        self.assertFalse(CNC.vars.get("errcode"))
+        self.e.error("error:9", "G0X1\n")
+        self.assertTrue(CNC.vars.get("errcode"))
+        self.e.clearError()
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library
