@@ -86,7 +86,7 @@ def load():
     for name in ("tkinter", "tkinter.font", "tkinter.ttk",
                  "tkinter.filedialog", "tkinter.simpledialog",
                  "tkExtra", "tkDialogs", "bFileDialog", "Ribbon",
-                 "CNCRibbon"):
+                 "CNCRibbon", "CNCCanvas"):
         sys.modules[name] = _Shell(name)
     sys.modules["tkinter.messagebox"] = _messagebox()
     sys.modules["tkinter"].messagebox = sys.modules["tkinter.messagebox"]
