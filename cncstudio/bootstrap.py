@@ -88,6 +88,8 @@ def load():
                  "tkExtra", "tkDialogs", "bFileDialog", "Ribbon",
                  "CNCRibbon", "CNCCanvas"):
         sys.modules[name] = _Shell(name)
+    canvas = sys.modules["CNCCanvas"]  # the colors of the Tk canvas
+    canvas.customColors, canvas.customSizes = {}, {}
     sys.modules["tkinter.messagebox"] = _messagebox()
     sys.modules["tkinter"].messagebox = sys.modules["tkinter.messagebox"]
     for d in ("", "lib", "plugins", "controllers"):
