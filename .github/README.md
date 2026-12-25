@@ -13,7 +13,7 @@ Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur d
 
 ## Installation
 
-Téléchargez `CNC-Studio-…-setup.exe` ou la version portable dans les *Releases*. Aucun droit administrateur n'est nécessaire. Le programme n'est pas signé : Windows peut afficher un avertissement SmartScreen.
+Téléchargez `CNC-Studio-…-setup.exe` ou la version portable dans les [Releases](https://github.com/Darkmind64/cnc-studio/releases). Au premier lancement, choisissez votre machine. Aucun droit administrateur n'est nécessaire. Le programme n'est pas signé : Windows peut afficher un avertissement SmartScreen.
 
 Depuis le code source : `pip install -r cncstudio/requirements.txt` puis `python -m cncstudio`.
 
@@ -21,7 +21,7 @@ Seul GRBL 1.1 est testé. Les autres contrôleurs de bCNC sont proposés sans ga
 
 ## In English
 
-A modern interface for small GRBL CNC machines on the engine of bCNC: three modes (Prepare, Set up, Machine), searchable CAM tools with preview, printed circuits from KiCad in one pass per cutter, checks before the start, machine and cutter libraries, and a simulated machine. **Trial version, only tested on a simulated machine so far.** Get the installer or the portable version from the *Releases*, or run `python -m cncstudio` from source.
+A modern interface for small GRBL CNC machines on the engine of bCNC: three modes (Prepare, Set up, Machine), searchable CAM tools with preview, printed circuits from KiCad in one pass per cutter, checks before the start, machine and cutter libraries, and a simulated machine. **Trial version, only tested on a simulated machine so far.** Get the installer or the portable version from the [Releases](https://github.com/Darkmind64/cnc-studio/releases), or run `python -m cncstudio` from source.
 
 ## Développement
 

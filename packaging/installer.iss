@@ -9,8 +9,9 @@
 AppId={{6B0C7A52-3C0E-4E57-9C3B-2B0D5B7C9A41}
 AppName={#App}
 AppVersion={#Version}
-AppPublisher=Davy Eprinchard
-AppPublisherURL=https://github.com/Darkmind64
+AppPublisher={#App}
+AppPublisherURL=https://github.com/Darkmind64/cnc-studio
+AppSupportURL=https://github.com/Darkmind64/cnc-studio/issues
 DefaultDirName={autopf}\{#App}
 DefaultGroupName={#App}
 DisableProgramGroupPage=yes
