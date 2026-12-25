@@ -64,8 +64,38 @@ def finish():
 def _execute_line(line):''')
     src = src.replace("|WCO:{fmt(wco)}>", "|WCO:{fmt(wco)}|Ov:100,100,100"
                       "{'|Pn:P' if os.path.exists(PIN) else ''}>")
+    # select() does not read a pipe on Windows: a thread does
+    data, more = bytearray(), threading.Event()
+
+    def reader():
+        while True:
+            d = os.read(0, 256)
+            data.extend(d or b"\x00END")
+            more.set()
+            if not d:
+                return
+    threading.Thread(target=reader, daemon=True).start()
+
+    class Select:
+        @staticmethod
+        def select(r, w, x, timeout=0):
+            if not data:
+                more.wait(timeout)
+            more.clear()
+            return ([0] if data else []), [], []
+
+    class Os:
+        path = os.path
+
+        @staticmethod
+        def read(_fd, n):
+            d = bytes(data[:n])
+            del data[:n]
+            return b"" if d.endswith(b"\x00END") else d
+    src = src.replace("import select\n", "").replace("import os\n", "")
     exec(compile(src, FAKE, "exec"), {
-        "__name__": "__main__", "SETTINGS": SETTINGS,
+        "__name__": "__main__", "select": Select, "os": Os,
+        "SETTINGS": SETTINGS,
         "PIN": os.environ.get("PIN_FILE", "/nonexistent")})
 
 

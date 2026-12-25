@@ -112,4 +112,7 @@ def load():
     Utils.addSection("bCNC")
     Utils.setStr("bCNC", "language", lang)
     Utils.loadConfiguration()
+    if Utils.language.startswith("fr"):
+        from . import fr
+        fr.install()
     return Utils

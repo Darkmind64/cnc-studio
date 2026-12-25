@@ -1,0 +1,9 @@
+# CNC Studio: no Tk, no OpenCV (its license does not go with the GPL 2)
+PySide6-Essentials
+PyOpenGL
+numpy
+pyserial
+shapely
+Pillow
+shxparser
+svgelements

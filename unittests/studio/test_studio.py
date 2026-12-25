@@ -20,6 +20,7 @@ from cncstudio.bootstrap import load  # noqa: E402
 Utils = load()
 from CNC import CNC  # noqa: E402
 from cncstudio import catalog, preflight  # noqa: E402
+from cncstudio.i18n import T  # noqa: E402
 from cncstudio.window import Window  # noqa: E402
 
 SAMPLE = os.path.join(REPO, "unittests", "screenshot", "sample.gcode")
@@ -211,45 +212,151 @@ class Studio(unittest.TestCase):
         s.clearMap()
 
     def test_9_printed_circuit(self):
-        folder = os.environ["CNCSTUDIO_CONFIG"]
-        head = "%FSLAX46Y46*%\n%MOMM*%\n"
-
-        def write(name, text):
-            path = os.path.join(folder, name)
-            with open(path, "w") as f:
-                f.write(text)
-            return path
-        cu = write("c-F_Cu.gbr", "%TF.FileFunction,Copper,L1,Top*%\n" + head
-                   + "%ADD10C,2.0*%\n%ADD11C,0.5*%\nD10*\nX5000000Y5000000"
-                   "D03*\nX25000000Y5000000D03*\nX25000000Y15000000D03*\n"
-                   "D11*\nX5000000Y5000000D02*\nX25000000Y5000000D01*\n"
-                   "M02*\n")
-        edge = write("c-Edge_Cuts.gbr", "%TF.FileFunction,Profile,NP*%\n"
-                     + head + "%ADD10C,0.1*%\nD10*\nX0Y0D02*\n"
-                     "X30000000Y0D01*\nX30000000Y20000000D01*\n"
-                     "X0Y20000000D01*\nX0Y0D01*\nM02*\n")
-        drl = write("c.drl", "M48\nMETRIC\nT1C0.800\n%\nG90\nG05\nT1\n"
-                    "X5.0Y5.0\nX25.0Y5.0\nX25.0Y15.0\nM30\n")
-        e, c = self.e, self.w.prepare.circuit
-        e.gcode.init()
-        e.refresh()
-        form = self.w.prepare.tools.form
-        c.copper(cu)
-        self.assertTrue(c.isolation)
-        c.engrave()
-        form.run()
-        form.accept()
-        self.assertAlmostEqual(e.path.cutBounds()[0][2], -0.1, 3)
-        c.drill(drl)
-        form.run()
-        form.accept()
-        self.assertAlmostEqual(e.path.cutBounds()[0][2], -1.8, 3)
-        c.outline(edge)
-        form.run()
-        form.accept()
-        self.assertGreater(e.path.cutBounds()[1][0], 30)
+        e, w = self.e, self.w
+        self.connect()
+        c = w.prepare.circuit
+        c.openFolder(os.path.join(HERE, "board"))
+        self.assertEqual(sorted(os.path.basename(f)
+                                for f in c.files.values()),
+                         ["demo-Edge_Cuts.gbr", "demo-F_Cu.gbr", "demo.drl"])
+        c.make()
         self.assertEqual(self.failures, [])
-        self.assertEqual(e.path.errors, [])
+        kinds = [p.kind for p in c.passes]
+        self.assertEqual(kinds, ["copper", "drill", "drill", "outline"])
+        depth = []
+        for p in c.passes:
+            c.load(p)
+            lo, hi = e.path.cutBounds()
+            depth.append(round(lo[2], 3))
+            self.assertEqual(e.path.errors, [])
+            # the board is 30 x 20 mm, its corner at zero
+            r = 0.51 if p.kind == "outline" else 0.01
+            self.assertGreater(lo[0], -r)
+            self.assertLess(hi[0], 30 + r)
+            self.assertGreater(lo[1], -r)
+            self.assertLess(hi[1], 20 + r)
+        self.assertEqual(depth, [-0.1, -1.8, -1.8, -1.7])
+        # the opening 6 x 4 mm is cut inside its line, before the outside
+        e.editor.selectAll()
+        boxes = [e.gcode.blocks[i] for i in e.editor.blocks
+                 if e.gcode.blocks[i].enable]
+        self.assertLess(boxes[0].xmax - boxes[0].xmin, 5.2)
+        self.assertGreater(boxes[-1].xmax - boxes[-1].xmin, 30.5)
+        # tabs: a part of the outline stays above the bottom
+        zs = e.path.seg[(e.path.kind == 1) & e.path.enabled][:, 5]
+        self.assertTrue(((zs > -1.2) & (zs < -1.0)).any())
+
+    def test_9b_back_side_is_turned_over(self):
+        e, c = self.e, self.w.prepare.circuit
+        front = {}
+        from cncstudio import passes, library
+        files = passes.findFiles(os.path.join(HERE, "board"))
+        lib = e.library
+        for back in (False, True):
+            b = passes.Builder(e, back)
+            made = b.build(files, lib.cutters[0], 0.1, lib.cutters[1], 1.6, 4)
+            passes.show(e, made[2])  # the 3 mm hole, at 15 of 30 mm
+            passes.show(e, made[1])
+            front[back] = sorted(round(float(x), 2) for x in set(
+                e.path.seg[e.path.kind == 1][:, 0]))
+        self.assertEqual(front[False], [5.0, 8.0, 25.0])
+        self.assertEqual(front[True], [5.0, 22.0, 25.0])
+        c.closed()
+
+    def test_9c_z_zero_again_after_each_cutter(self):
+        e, w = self.e, self.w
+        self.connect()
+        c = w.prepare.circuit
+        c.openFolder(os.path.join(HERE, "board"))
+        c.make()
+        text = T("Zéro Z à refaire", "Z zero to be set again")
+        self.assertEqual(self.levels().get(text), "block")
+        e.sendGCode("G53G90G21G0Z-20")
+        self.assertTrue(wait(lambda: CNC.vars["mz"] == -20 and idle(w)))
+        e.setZero("xyz")
+        self.assertTrue(wait(lambda: idle(w) and CNC.vars["wz"] == 0))
+        self.assertNotIn("block", self.levels().values())
+        e.start()
+        self.assertTrue(wait(lambda: e.running, 5))
+        self.assertTrue(wait(lambda: c.passes[0].done, 60))
+        self.assertTrue(wait(e.free))
+        self.assertFalse(w.machining.nextCard.isHidden())
+        w.machining.goNext()
+        self.assertIs(c.active, c.passes[1])
+        self.assertEqual(self.levels().get(text), "block")
+        # stopped: the pass is not done
+        e.setZero("z")
+        self.assertTrue(wait(lambda: idle(w)))
+        e.start()
+        self.assertTrue(wait(lambda: e._acked > 3))
+        w.stop()
+        self.assertTrue(wait(lambda: not e.running and not e._purge))
+        wait(lambda: False, 0.3)
+        self.assertFalse(c.passes[1].done)
+        if e.hwState() != "Idle":
+            e.unlock()
+        self.assertTrue(wait(lambda: idle(w)))
+        c.closed()
+
+    def test_9d_zero_on_the_relief(self):
+        """Z zeroed elsewhere on the plate agrees with the relief"""
+        e = self.e
+        self.connect()
+        p = e.gcode.probe
+        p.clear()
+        p.xmin, p.xmax, p.ymin, p.ymax, p.xn, p.yn = 0, 20, 0, 20, 2, 2
+        p.xstep()
+        p.ystep()
+        p.makeMatrix()
+        p.matrix[:] = [[0.0, 0.4], [0.0, 0.4]]
+        p.points[:] = [[0, 0, 0], [20, 0, .4], [0, 20, 0], [20, 20, .4]]
+        e.setZero("xy")
+        self.assertTrue(wait(lambda: idle(self.w)))
+        e.sendGCode("G90G21G0X10Y0")
+        self.assertTrue(wait(lambda: abs(CNC.vars["wx"] - 10) < 1e-3
+                             and idle(self.w)))
+        e.setZero("z")
+        self.assertTrue(wait(lambda: abs(CNC.vars["wz"] - 0.2) < 1e-3))
+        e.mapMoved = False
+        p.clear()
+
+    def test_9e_machine_library(self):
+        e = self.e
+        self.connect()
+        lib = e.library
+        lib.setMachine("cubiko")
+        self.assertEqual((CNC.travel_x, CNC.travel_y, CNC.travel_z),
+                         (145, 110, 40))
+        from cncstudio.toolpath import travel
+        self.assertEqual(travel("x"), 145)  # GRBL says 300: the shorter
+        self.assertTrue(any("300" in d for d in lib.differences()))
+        self.assertIn("S9000", e.gcode.header)
+        lib.setMachine("3018prover")
+        self.assertEqual(travel("y"), 155)
+        from cncstudio.dialogs import Cutters, Machines
+        d = Machines(e, self.w)
+        n = d.list.count()
+        d.read()
+        self.assertEqual(d.list.count(), n + 1)
+        self.assertEqual(d.current()["x"], 300)
+        d.name.setText("Atelier")
+        d.use()
+        self.assertEqual(lib.machine()["name"], "Atelier")
+        self.assertEqual(lib.differences(), [])
+        from cncstudio.library import Library
+        self.assertEqual(Library(e).machine()["name"], "Atelier")
+        d = Cutters(e, self.w)
+        d.add()
+        d.name.setText("Essai")
+        d.w["diameter"].setValue(1.5)
+        d.use()
+        self.assertEqual(CNC.vars["diameter"], 1.5)
+        self.assertEqual(e.tools["EndMill"].label().split()[1], "Essai")
+
+    def test_9f_width_of_a_pointed_bit(self):
+        from cncstudio import library
+        c = library.starters()[0]
+        self.assertAlmostEqual(library.width(c, 0.1), 0.135, 3)
 
     def test_8_checks_find_problems(self):
         e = self.e

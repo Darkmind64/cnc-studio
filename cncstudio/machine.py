@@ -378,7 +378,9 @@ class Setup(QTabWidget):
 
     def clearMap(self):
         self.engine.gcode.probe.clear()
+        self.engine.mapMoved = False
         self.engine.sig.probe.emit()
+        self.engine.sig.zero.emit()
 
     # --- display
     def update_(self):
@@ -474,13 +476,43 @@ class Machining(Panel):
         self.add(row(*[expand(button(f"{p} %", name="jog", slot=lambda p=p:
                        engine.setOverride("Rapid", p)))
                        for p in (25, 50, 100)], spacing=6))
+        self.nextText = label()
+        self.nextButton = button(T("Afficher ce passage", "Show this pass"),
+                                 self.goNext, primary=True)
+        self.nextCard = self.add(card(
+            label(T("Passage terminé", "Pass done"), h=2), self.nextText,
+            row(self.nextButton, None)))
+        self.nextCard.hide()
         self.end()
+        engine.sig.finished.connect(self.showNext)
+        engine.sig.running.connect(
+            lambda r: r and self.nextCard.hide())
         engine.sig.state.connect(self.show_)
         engine.sig.program.connect(self.show_)
         engine.sig.progress.connect(lambda *_a: self.show_())
         engine.sig.running.connect(lambda _r: self.show_())
         self.last = ""
         self.show_()
+
+    # The next pass of a printed circuit
+    def showNext(self, complete):
+        circuit = self.window().prepare.circuit
+        p = circuit.next() if circuit.passes and complete else None
+        self.nextCard.setVisible(p is not None)
+        if p:
+            self.nextText.setText(T(
+                f"Suivant : {p.title}, avec « {p.cutter['name']} ». Arrêtez "
+                "la broche avant de changer l'outil.",
+                f"Next: {p.title}, with “{p.cutter['name']}”. Stop the "
+                "spindle before changing the tool."))
+
+    def goNext(self):
+        circuit = self.window().prepare.circuit
+        p = circuit.next()
+        self.nextCard.hide()
+        if p:
+            circuit.load(p)
+            self.window().goto("probe")
 
     def change(self, kind, step):
         now = CNC.vars["_Ov" + kind]

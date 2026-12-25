@@ -14,12 +14,13 @@ import Utils
 from CNC import CNC
 
 from . import APP, __version__, preflight, theme
+from .dialogs import Machines, describe, fullName
 from .engine import Engine, display, fileFilter, ports
 from .i18n import T
 from .machine import Machining, Positions, Setup
 from .prepare import Prepare
 from .view3d import View3D
-from .widgets import button, label, number, row
+from .widgets import button, label, row
 
 
 def stateText(state):
@@ -50,6 +51,10 @@ class Connect(QDialog):
         lay.setSpacing(12)
         form = QFormLayout()
         form.setSpacing(10)
+        self.machine = label()
+        form.addRow(T("Machine", "Machine"), row(
+            (self.machine, 1), button(T("Bibliothèque", "Library"),
+                                      self.choose)))
         self.port = QComboBox()
         self.port.setEditable(True)
         self.baud = QComboBox()
@@ -75,6 +80,19 @@ class Connect(QDialog):
                           button(T("Se connecter", "Connect"), self.go,
                                  primary=True)))
         self.scan()
+        self.showMachine()
+
+    def choose(self):
+        Machines(self.engine, self).exec()
+        m = self.engine.library.machine()
+        if m:
+            self.baud.setCurrentText(str(m["baud"]))
+        self.showMachine()
+
+    def showMachine(self):
+        m = self.engine.library.machine()
+        self.machine.setText(f"{fullName(m)}\n{describe(m)}" if m else T(
+            "Aucune machine choisie", "No machine chosen"))
 
     def scan(self):
         self.port.clear()
@@ -175,15 +193,12 @@ class Settings(QDialog):
         form.addRow(T("Thème", "Theme"), self.theme)
         form.addRow(T("Langue (au prochain lancement)",
                       "Language (next start)"), self.lang)
-        self.travel = [number(getattr(CNC, "travel_" + a), 1, 5000, 0, 10)
-                       for a in "xyz"]
-        for a, w in zip("XYZ", self.travel):
-            form.addRow(T(f"Course {a}", f"{a} travel"), w)
+        m = window.engine.library.machine()
+        self.machine = label(fullName(m) if m else T("Aucune", "None"))
+        form.addRow(T("Machine", "Machine"), row(
+            (self.machine, 1), button(T("Bibliothèque", "Library"),
+                                      self.choose)))
         lay.addLayout(form)
-        lay.addWidget(label(T(
-            "Quand la machine est connectée, la course enregistrée dans GRBL "
-            "est utilisée.", "Once connected, the travel stored in GRBL is "
-            "used."), soft=True))
         lay.addWidget(label(T(
             f"{APP} {__version__}, fondé sur bCNC {Utils.__version__} de "
             "Vasilis Vlachoudis, Tomas Mudrunka et ses contributeurs. "
@@ -199,10 +214,13 @@ class Settings(QDialog):
         self.window_.setDark(self.theme.currentData() == "dark")
         if self.lang.currentData() != Utils.language:
             Utils.setStr("Studio", "language", self.lang.currentData())
-        for a, w in zip("xyz", self.travel):
-            setattr(CNC, "travel_" + a, w.value())
-            Utils.setStr("CNC", "travel_" + a, str(w.value()))
         self.accept()
+
+    def choose(self):
+        e = self.window_.engine
+        Machines(e, self).exec()
+        m = e.library.machine()
+        self.machine.setText(fullName(m) if m else T("Aucune", "None"))
 
 
 class Window(QMainWindow):
@@ -272,6 +290,7 @@ class Window(QMainWindow):
         self.setCentralWidget(root)
 
         e.sig.state.connect(self.showState)
+        e.sig.zero.connect(self.showState)
         e.sig.running.connect(self.onRunning)
         e.sig.program.connect(self.showProgram)
         e.sig.log.connect(self.onLog)
@@ -399,7 +418,10 @@ class Window(QMainWindow):
         self.positions.setVisible(i > 0)
 
     def goto(self, where, name="", values=None):
-        if where == "map":
+        if where == "probe":
+            self.setMode(1)
+            self.setup.setCurrentIndex(1)
+        elif where == "map":
             self.setMode(1)
             self.setup.setCurrentIndex(2)
         elif where == "tool":
@@ -445,6 +467,7 @@ class Window(QMainWindow):
 
     def openFile(self, f):
         try:
+            self.prepare.circuit.closed()
             self.engine.openFile(f)
             self.engine.gcode.resetModified()
             self.view.fit()
@@ -541,7 +564,7 @@ class Window(QMainWindow):
 
     def showBanner(self, ok, main):
         e = self.engine
-        text = ""
+        text, hint = "", False
         if ok and main in ("Alarm", "ALARM"):
             from controllers._GenericGRBL import ERROR_CODES
             why = ERROR_CODES.get(CNC.vars["state"], "")
@@ -554,11 +577,17 @@ class Window(QMainWindow):
             code = CNC.vars["errcode"]
             text = f"{CNC.vars.get('errline', '')} : " \
                 f"{ERROR_CODES.get(code, code)}"
+        elif ok and not e.running and e.passCutter \
+                and e.zCutter != e.passCutter:
+            text = T(f"Montez « {e.passCutter} », puis refaites le zéro Z.",
+                     f"Fit “{e.passCutter}”, then set the Z zero again.")
+            hint = True
         elif ok and e._msg:
             text = e._msg
         alarm = main in ("Alarm", "ALARM")
         self.bannerText.setText(text)
         self.bannerButton.setText(T("Déverrouiller", "Unlock") if alarm
+                                  else T("Palper Z", "Probe Z") if hint
                                   else "OK")
         c = theme.colors
         self.banner.setStyleSheet(
@@ -570,7 +599,8 @@ class Window(QMainWindow):
         except RuntimeError:
             pass
         self.bannerButton.clicked.connect(
-            lambda *_a: self.unlock() if alarm else e.clearError())
+            lambda *_a: self.unlock() if alarm
+            else self.goto("probe") if hint else e.clearError())
 
     def showProgram(self):
         g = self.engine.gcode

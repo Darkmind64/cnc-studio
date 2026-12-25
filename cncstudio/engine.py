@@ -14,6 +14,7 @@ from Sender import Sender, NOT_CONNECTED
 from ToolsPage import Tools
 
 from .i18n import T
+from .library import Library
 from .toolpath import Toolpath
 
 
@@ -26,6 +27,8 @@ class Signals(QObject):
     probe = Signal()
     message = Signal(str)
     failed = Signal(str, str)       # title, text
+    finished = Signal(bool)         # a program ended, True when complete
+    zero = Signal()                 # work zero or relief changed
 
 
 class Selection:
@@ -95,9 +98,13 @@ class Engine(Sender):
         self.job = ""  # "program", "probe", "map": what runs
         self.cancellable = False
         self.loadConfig()
-        self.gcode.header = Utils.getStr("CNC", "header", "")
-        self.gcode.footer = Utils.getStr("CNC", "footer", "")
         CNC.vars["safe"] = Utils.getFloat("Studio", "safe", 3.0)
+        CNC.vars["thickness"] = Utils.getFloat("Studio", "thickness", 5.0)
+        self.passCutter = None  # cutter the shown pass of a circuit needs
+        self.zCutter = None     # cutter in place when Z was last zeroed
+        self.mapMoved = False   # X or Y zero changed since the relief
+        self.aborted = False
+        self.library = Library(self)
         CNC.vars["state"] = NOT_CONNECTED
         self.lastProcessedPath = 0
         self.timer = QTimer()
@@ -238,17 +245,35 @@ class Engine(Sender):
     def close(self):
         super().close()
         self.zeroed.clear()
+        self.zCutter = None
         self.sig.state.emit()
 
     def setZero(self, axes):
-        self.wcsSet(**{a: 0.0 for a in axes})
+        z = self.relief(CNC.vars["wx"], CNC.vars["wy"])
+        self.wcsSet(**{a: z if a == "z" else 0.0 for a in axes})
         self.zeroed.update(axes)
+        if "z" in axes:
+            self.zCutter = self.passCutter
+        if set(axes) & {"x", "y"} and self.mapDone():
+            self.mapMoved = True
+        self.sig.zero.emit()
+
+    def mapDone(self):
+        p = self.gcode.probe
+        return bool(p.points) and len(p.points) >= p.xn * p.yn
+
+    def relief(self, x, y):
+        """Height of the measured surface: a Z zero taken anywhere on the
+        relief, after a change of cutter, agrees with it"""
+        return self.gcode.probe.interpolate(x, y) if self.mapDone() else 0.0
 
     # Z of the work from a touch plate: from the machine position of the
     # contact, so the overshoot after it does not count
     def probeZ(self, thickness, distance, feed, retract):
         units = "G21"
         CNC.vars["prbz"] = None
+        above = self.relief(CNC.vars["wx"], CNC.vars["wy"])
+        cutter = self.passCutter
 
         def setOffset():
             z = CNC.vars["prbz"]
@@ -257,8 +282,9 @@ class Engine(Sender):
             p = WCS.index(CNC.vars["WCS"]) + 1
             tlo = float(CNC.vars["TLO"] or 0)
             self.zeroed.add("z")
+            self.zCutter = cutter
             g92 = float((CNC.vars.get("G92") or (0, 0, 0))[2])
-            return f"{units}G10L2P{p}Z{z - thickness - tlo - g92:.4f}"
+            return f"{units}G10L2P{p}Z{z - thickness - above - tlo - g92:.4f}"
         self.job = "probe"
         self.submit([f"{units}G91", f"G38.2Z-{distance:g}F{feed:g}", "%wait",
                      setOffset, "%wait", f"G91G0Z{retract:g}", "G90",
@@ -269,15 +295,21 @@ class Engine(Sender):
             self.resume()
             return
         self.job = "program"
+        self.aborted = False
         self.total = sum(len(b) for b in self.gcode.blocks if b.enable)
         self.submit(self.gcode.compile(), sandbox=True,
                     python=self.pythonAllowed, job=True)
 
     def scanMap(self):
         self.job = "map"
+        self.mapMoved = False
         lines = self.gcode.probe.scan()
         self.total = len(lines)
         self.submit(["G21G90", *lines], job=True)
+
+    def stopRun(self, event=None):
+        self.aborted = True
+        super().stopRun(event)
 
     def checkLines(self):
         lines = [x for b in self.gcode.blocks if b.enable for x in b]
@@ -329,6 +361,12 @@ class Engine(Sender):
             self._wasRunning = self.running
             self._t0 = now
             self.sig.running.emit(self.running)
+            if not self.running:
+                if self.job == "program":
+                    self.sig.finished.emit(
+                        not self.aborted and self.connected()
+                        and self.hwState() not in ("Alarm", "ALARM"))
+                self.sig.zero.emit()
         if self.running:
             if self._pause:
                 self._t0 += now - self._last

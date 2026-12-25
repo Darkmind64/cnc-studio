@@ -104,6 +104,11 @@ def run(engine):
                   "sure there is room."))
 
     # --- work zero
+    if engine.passCutter and engine.connected() \
+            and engine.zCutter != engine.passCutter:
+        add(BLOCK, T("Zéro Z à refaire", "Z zero to be set again"),
+            T(f"Montez « {engine.passCutter} », puis refaites le zéro Z.",
+              f"Fit “{engine.passCutter}”, then set the Z zero again."))
     if engine.connected():
         missing = [a.upper() for a in "xyz" if a not in engine.zeroed]
         if missing:
@@ -116,12 +121,44 @@ def run(engine):
             add(OK, T("Zéro pièce réglé sur X, Y et Z",
                       "Work zero set on X, Y and Z"))
 
+    # --- relief
+    if engine.gcode.probe.points and not engine.mapDone():
+        add(BLOCK, T("Mesure du relief incomplète", "Relief not complete"),
+            T("Refaites la mesure ou effacez-la.", "Measure again or clear "
+              "it."))
+    elif engine.mapDone():
+        r = engine.gcode.probe
+        out_ = max(r.xmin - cut[0][0], cut[1][0] - r.xmax,
+                   r.ymin - cut[0][1], cut[1][1] - r.ymax)
+        if engine.mapMoved:
+            add(WARN, T("Zéro X ou Y changé depuis la mesure du relief",
+                        "X or Y zero changed since the relief"),
+                T("Le relief ne correspond plus à la pièce : mesurez-le de "
+                  "nouveau.", "The relief no longer matches the work: "
+                  "measure it again."))
+        elif out_ > 2 and -cut[0][2] < 0.5:
+            add(WARN, T("Programme plus grand que le relief mesuré",
+                        "Program larger than the relief"),
+                T(f"Il dépasse de {out_:.1f} mm.",
+                  f"It is {out_:.1f} mm beyond."))
+        else:
+            add(OK, T("Relief appliqué", "Relief applied"))
+
+    # --- profile
+    if engine.connected():
+        diff = engine.library.differences()
+        if diff:
+            add(WARN, T("La machine diffère du profil choisi",
+                        "The machine differs from the profile"),
+                ", ".join(diff))
+
     # --- feed, spindle, depth
     if not p.feedFirst:
         add(BLOCK, T("Aucune vitesse d'avance avant la première coupe",
                      "No feed before the first cut"),
             T("Il manque un mot F.", "An F word is missing."))
-    rpm = number("30")
+    machine = engine.library.machine()
+    rpm = number("30") or (machine and machine["rpm"])
     if not p.spindleFirst:
         add(WARN, T("Broche non démarrée avant la première coupe",
                     "Spindle not started before the first cut"),

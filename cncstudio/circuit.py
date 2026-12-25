@@ -1,0 +1,230 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Prepare > Printed circuit: files, settings, then one pass per cutter."""
+import os
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog,
+                               QSpinBox, QVBoxLayout)
+
+import Utils
+
+from . import library, passes, theme
+from .dialogs import cutterBox
+from .i18n import N, T
+from .widgets import Panel, button, card, clear, label, number, row
+
+
+class CircuitTab(Panel):
+    FILTERS = {
+        passes.COPPER: "Gerber (*.gbr *.ger *.gtl *.gbl)",
+        passes.OUTLINE: "Gerber (*.gbr *.ger *.gm1 *.gko)",
+        passes.DRILL: "Excellon (*.drl *.xln)"}
+
+    def __init__(self, engine, goto):
+        super().__init__()
+        self.engine, self.goto = engine, goto
+        self.files = {}
+        self.passes, self.active = [], None
+        self.add(label(T("Graver un circuit imprimé",
+                         "Engrave a printed circuit"), h=1))
+        names = {passes.COPPER: T("Cuivre", "Copper"),
+                 passes.OUTLINE: T("Contour", "Outline"),
+                 passes.DRILL: T("Perçage", "Drill")}
+        self.rows = {}
+        items = [row((label(T("Fichiers de KiCad", "Files of KiCad"), h=2),
+                      1),
+                     button(T("Choisir le dossier", "Choose the folder"),
+                            self.folder))]
+        for key, name in names.items():
+            shown = label("", soft=True)
+            self.rows[key] = shown
+            text = label(name, wrap=False)
+            text.setFixedWidth(62)
+            items.append(row(text, (shown, 1), button(
+                "…", lambda k=key: self.choose(k), tip=T(
+                    f"Choisir le fichier : {name}",
+                    f"Choose the file: {name}"))))
+        self.side = QComboBox()
+        self.side.addItem(T("Dessus", "Front"), False)
+        self.side.addItem(T("Dessous (retourné)", "Back (turned over)"),
+                          True)
+        self.side.currentIndexChanged.connect(lambda _i: self.rescan())
+        items.append(row((label(T("Face gravée", "Engraved side")), 1),
+                         self.side))
+        self.add(card(*items))
+
+        lib = engine.library
+
+        def pick(kind):
+            return next((c["name"] for c in lib.cutters
+                         if c["kind"] == kind), None)
+        self.engraver = cutterBox(engine, pick(library.VBIT),
+                                  lambda _t: self.showWidth())
+        self.outliner = cutterBox(engine, pick(library.MILL))
+        self.depth = number(Utils.getFloat("Studio", "pcbdepth", 0.1), 0.02,
+                            1, 2, 0.02)
+        self.board = number(Utils.getFloat("Studio", "pcbboard", 1.6), 0.2,
+                            5, 2, 0.1)
+        self.depth.valueChanged.connect(lambda _v: self.showWidth())
+        for w, key in ((self.depth, "pcbdepth"), (self.board, "pcbboard")):
+            w.valueChanged.connect(
+                lambda v, key=key: Utils.setStr("Studio", key, str(v)))
+        self.tabs = QSpinBox()
+        self.tabs.setRange(0, 20)
+        self.tabs.setValue(4)
+        self.tabs.setButtonSymbols(QSpinBox.ButtonSymbols.NoButtons)
+        self.wide = label(soft=True)
+        self.add(card(
+            label(T("Réglages", "Settings"), h=2),
+            row((label(T("Gravure", "Engraving")), 1), (self.engraver, 2)),
+            row((label(T("Profondeur de gravure", "Engraving depth")), 1),
+                self.depth),
+            self.wide,
+            row((label(T("Découpe", "Cut-out")), 1), (self.outliner, 2)),
+            row((label(T("Épaisseur de la plaque", "Board thickness")), 1),
+                self.board),
+            row((label(T("Attaches", "Tabs")), 1), self.tabs)))
+        self.build = self.add(button(
+            T("Préparer les passages", "Prepare the passes"), self.make,
+            primary=True))
+        self.list = QVBoxLayout()
+        self.list.setSpacing(8)
+        self.lay.addLayout(self.list)
+        self.end()
+        engine.sig.finished.connect(self.finished)
+        engine.sig.running.connect(lambda _r: self.fill())
+        engine.sig.zero.connect(self.fill)
+        self.showFiles()
+        self.showWidth()
+
+    # --- files
+    def folder(self):
+        d = QFileDialog.getExistingDirectory(
+            self, T("Dossier de fabrication de KiCad", "KiCad plot folder"),
+            Utils.getStr("Studio", "pcbdir"))
+        if d:
+            self.openFolder(d)
+
+    def openFolder(self, d):
+        self.dir = d
+        Utils.setStr("Studio", "pcbdir", d.replace("%", "%%"))
+        self.files = passes.findFiles(d, self.side.currentData())
+        self.showFiles()
+
+    def rescan(self):
+        if getattr(self, "dir", None):
+            self.openFolder(self.dir)
+
+    def choose(self, key):
+        f, _x = QFileDialog.getOpenFileName(
+            self, "", Utils.getStr("Studio", "pcbdir"), self.FILTERS[key])
+        if f:
+            self.files[key] = f
+            self.showFiles()
+
+    def showFiles(self):
+        for key, w in self.rows.items():
+            f = self.files.get(key)
+            w.setText(os.path.basename(f) if f else T("aucun", "none"))
+        self.build.setEnabled(bool(self.files.get(passes.COPPER))
+                              and not self.engine.running)
+
+    def showWidth(self):
+        c = self.engine.library.cutter(self.engraver.currentText())
+        w = library.width(c, self.depth.value())
+        self.wide.setText(N(T(f"Largeur gravée à cette profondeur : "
+                              f"{w:.2f} mm",
+                              f"Width engraved at this depth: {w:.2f} mm")))
+
+    def refill(self):
+        self.engraver.refill()
+        self.outliner.refill()
+        self.showWidth()
+
+    # --- passes
+    def make(self):
+        e = self.engine
+        if not self.window().saved():
+            return
+        lib = e.library
+        b = passes.Builder(e, self.side.currentData())
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            made = b.build(self.files,
+                           lib.cutter(self.engraver.currentText()),
+                           self.depth.value(),
+                           lib.cutter(self.outliner.currentText()),
+                           self.board.value(), self.tabs.value())
+        except Exception as error:
+            Utils.addException()
+            lib.apply()
+            e.gcode.init()
+            e.refresh()
+            made = []
+            e.sig.failed.emit(T("Préparation impossible",
+                                "Could not prepare"), str(error))
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.passes, self.active = made, None
+        self.notes = b.notes
+        e.passCutter = None
+        if made:
+            self.load(made[0])
+            self.window().view.fit()
+        self.fill()
+
+    def load(self, p):
+        e = self.engine
+        if e.running:
+            return
+        if self.active and self.active is not p:
+            passes.keep(e, self.active)
+        self.active = p
+        e.passCutter = p.cutter["name"]
+        passes.show(e, p)
+        e.gcode.resetModified()
+        self.fill()
+
+    def closed(self):
+        """Another program was opened"""
+        self.passes, self.active = [], None
+        self.engine.passCutter = None
+        self.fill()
+
+    def finished(self, complete):
+        if self.active and complete:
+            self.active.done = True
+        self.fill()
+
+    def next(self):
+        return next((p for p in self.passes if not p.done), None)
+
+    def fill(self):
+        clear(self.list)
+        self.showFiles()
+        if not self.passes:
+            return
+        e = self.engine
+        self.list.addWidget(label(T("Passages, dans l'ordre",
+                                    "Passes, in order"), h=2))
+        for p in self.passes:
+            on = p is self.active
+            state = (T("Terminé", "Done") if p.done else
+                     T("Affiché", "Shown") if on else "")
+            s = label(state, wrap=False)
+            s.setStyleSheet("font-weight: 700; color: " + theme.colors[
+                "good" if p.done else "accent"])
+            b = button(T("Afficher", "Show"), lambda p=p: self.load(p))
+            b.setVisible(not on)
+            b.setEnabled(not e.running)
+            self.list.addWidget(card(
+                row((label(p.title, h=2), 1), s),
+                row((label(p.cutter["name"], soft=True), 1), b)))
+        for text in getattr(self, "notes", []):
+            self.list.addWidget(label(text))
+        first = self.passes[0]
+        if self.active is first and not first.done:
+            self.list.addWidget(button(
+                T("Mesurer le relief de la plaque", "Probe the board relief"),
+                lambda: self.goto("map")))
+

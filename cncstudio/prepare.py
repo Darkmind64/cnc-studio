@@ -4,8 +4,7 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout,
                                QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QStackedWidget, QTabWidget,
                                QVBoxLayout, QWidget)
@@ -14,6 +13,8 @@ import Utils
 from CNC import CNC
 
 from . import catalog
+from .circuit import CircuitTab
+from .dialogs import Cutters, cutterBox
 from .i18n import N, T
 from .widgets import Panel, button, card, clear, label, number, row
 
@@ -193,43 +194,44 @@ class ToolsTab(QStackedWidget):
         self.addWidget(self.form)
         self.fill()
 
-    # Tool and material: what the CAM tools use when nothing else is chosen
+    # Cutter and stock: what the CAM tools use when nothing else is chosen
     def cutter(self):
-        box = QWidget()
-        form = QFormLayout(box)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(6)
-        for key, text, low, high, dec, unit in (
-                ("diameter", T("Diamètre", "Diameter"), 0.01, 100, 3, " mm"),
-                ("cutfeed", T("Avance X/Y", "Feed X/Y"), 1, 20000, 0,
-                 " mm/min"),
-                ("cutfeedz", T("Avance Z", "Feed Z"), 1, 20000, 0, " mm/min"),
-                ("stepz", T("Profondeur par passe", "Depth per pass"), 0.01,
-                 50, 2, " mm"),
-                ("thickness", T("Épaisseur du brut", "Stock thickness"), 0.1,
-                 300, 2, " mm"),
-                ("safe", T("Hauteur de sécurité", "Safe height"), 0.1, 100, 1,
-                 " mm")):
-            v = Utils.getFloat("Studio", key, float(CNC.vars[key]))
-            CNC.vars[key] = v
-            w = number(v, low, high, dec, 1.0 if dec < 2 else 0.1, unit)
-
-            def put(value, key=key):
-                CNC.vars[key] = value
-                Utils.setStr("Studio", key, str(value))
+        lib = self.engine.library
+        self.box = cutterBox(self.engine, lib.cutterName, self.setCutter)
+        self.values = label(soft=True)
+        self.stock = number(float(CNC.vars["thickness"]), 0.1, 300, 2, 0.5)
+        self.safe = number(float(CNC.vars["safe"]), 0.1, 100, 1, 1)
+        for w, key in ((self.stock, "thickness"), (self.safe, "safe")):
+            def put(v, key=key):
+                CNC.vars[key] = v
+                Utils.setStr("Studio", key, str(v))
+                lib.apply()
             w.valueChanged.connect(put)
-            form.addRow(text, w)
-        box.setVisible(False)
-        head = button("", lambda: box.setVisible(not box.isVisible()),
-                      flat=True)
+        self.showCutter()
+        return card(
+            row(label(T("Fraise", "Cutter"), h=2), (self.box, 1),
+                button(T("Gérer", "Manage"), self.manage)),
+            self.values,
+            row((label(T("Épaisseur du brut", "Stock thickness")), 1),
+                self.stock),
+            row((label(T("Hauteur de sécurité", "Safe height")), 1),
+                self.safe))
 
-        def title():
-            head.setText(T("Fraise ", "Tool ") + N(f"{CNC.vars['diameter']:g} "
-                         f"mm, {CNC.vars['cutfeed']:g} mm/min  ▾"))
-        for w in box.findChildren(QDoubleSpinBox):
-            w.valueChanged.connect(lambda _v: title())
-        title()
-        return card(row(head, None), box)
+    def setCutter(self, name):
+        self.engine.library.setCutter(name)
+        self.showCutter()
+
+    def showCutter(self):
+        c = self.engine.library.cutter()
+        self.values.setText(N(
+            f"{c['feed']:g} mm/min, " + T("passe", "pass")
+            + f" {c['stepz']:g} mm, {c['rpm']:g} " + T("tr/min", "rpm")))
+
+    def manage(self):
+        Cutters(self.engine, self).exec()
+        self.box.refill(self.engine.library.cutterName)
+        self.showCutter()
+        self.window().prepare.circuit.refill()
 
     def fill(self):
         import unicodedata
@@ -409,140 +411,6 @@ def minutes(engine):
     s = int(engine.path.minutes * 60)
     return f"{s // 3600} h {s % 3600 // 60:02d}" if s >= 3600 else \
         f"{s // 60} min {s % 60:02d} s"
-
-
-class CircuitTab(Panel):
-    """Printed circuit, step by step"""
-
-    def __init__(self, engine, goto):
-        super().__init__()
-        self.engine, self.goto = engine, goto
-        self.done = set()
-        self.add(label(T("Graver un circuit imprimé",
-                         "Engrave a printed circuit"), h=1))
-        self.add(label(T(
-            "Exportez de KiCad les fichiers Gerber (cuivre et contour) et de "
-            "perçage, puis suivez les étapes.",
-            "Export the Gerber (copper and outline) and drill files from "
-            "KiCad, then follow the steps."), soft=True))
-        self.diameter = number(0.2, 0.05, 3, 2, 0.05)
-        self.depth = number(0.1, 0.02, 1, 2, 0.02)
-        self.board = number(1.6, 0.2, 5, 2, 0.1)
-        self.cards = []
-        self.step("copper", T("1. Pistes", "1. Copper"),
-                  T("Largeur gravée par la pointe",
-                    "Width cut by the bit"), self.diameter,
-                  T("Importer le cuivre", "Import the copper"), self.copper)
-        self.step("cut", T("2. Profondeur de gravure", "2. Engraving depth"),
-                  T("Profondeur dans le cuivre", "Depth into the copper"),
-                  self.depth, T("Régler la profondeur", "Set the depth"),
-                  self.engrave)
-        self.step("map", T("3. Relief de la plaque", "3. Board relief"),
-                  T("La gravure suivra les creux et les bosses.",
-                    "The engraving will follow the bumps."), None,
-                  T("Mesurer le relief", "Probe the relief"),
-                  lambda: self.goto("map"))
-        self.step("drill", T("4. Perçage", "4. Drilling"),
-                  T("Épaisseur de la plaque", "Board thickness"), self.board,
-                  T("Importer les perçages", "Import the holes"), self.drill)
-        self.step("outline", T("5. Découpe", "5. Cut-out"),
-                  T("Contour extérieur, avec attaches.",
-                    "Outside outline, with tabs."), None,
-                  T("Importer le contour", "Import the outline"),
-                  self.outline)
-        self.end()
-
-    def step(self, key, title, text, field, action, slot):
-        b = button(action, slot)
-        rows = [label(title, h=2)]
-        rows.append(row((label(text, soft=True), 1), field) if field
-                    else label(text, soft=True))
-        rows.append(row(b, None))
-        self.add(card(*rows))
-
-    def choose(self, title, filters):
-        f, _x = QFileDialog.getOpenFileName(
-            self, title, Utils.getStr("File", "dir"), filters)
-        return f
-
-    def importLayer(self, filename):
-        """Adds the file to the program, returns the new blocks"""
-        import fileformats
-        e = self.engine
-        g = e.gcode
-        CNC.vars["diameter"] = self.diameter.value()
-        if not g.blocks:
-            e.openFile(filename)
-            return [i for i, b in enumerate(g.blocks)
-                    if b.name() not in ("Header", "Footer")]
-        part = type(g)()
-        fileformats.find(filename, "import").load(part, filename)
-        blocks = [b for b in part.blocks
-                  if b.name() not in ("Header", "Footer")]
-        pos = len(g.blocks) - (g.blocks[-1].name() == "Footer")
-        g.insBlocks(pos, blocks, "Import")
-        e.refresh()
-        return list(range(pos, pos + len(blocks)))
-
-    def attempt(self, fn, filename):
-        try:
-            fn(filename)
-        except Exception as error:
-            Utils.addException()
-            self.engine.sig.failed.emit(
-                T("Import impossible", "Import failed"), str(error))
-
-    def copper(self, filename=None):
-        filename = filename or self.choose(
-            T("Couche de cuivre", "Copper layer"),
-            "Gerber (*.gbr *.ger *.gtl *.gbl)")
-        if filename:
-            self.attempt(self._copper, filename)
-
-    def _copper(self, filename):
-        g = self.engine.gcode
-        new = self.importLayer(filename)
-        # the isolation is the one to engrave, not the copper itself
-        keep = [i for i in new if "isolation" in g.blocks[i].name()]
-        with g.undoGroup("Isolation"):
-            for i in new:
-                g.addUndo(g.setBlockEnableUndo(i, i in keep))
-        self.engine.editor.selectBlocks(keep)
-        self.engine.refresh()
-        self.isolation = keep
-
-    def engrave(self):
-        e = self.engine
-        keep = [i for i, b in enumerate(e.gcode.blocks)
-                if "isolation" in b.name() and b.enable]
-        if keep:
-            e.editor.selectBlocks(keep)
-            e.sig.program.emit()
-        self.goto("tool", "Cut", dict(
-            depth=-self.depth.value(), stepz=self.depth.value(), surface=0.0))
-
-    def drill(self, filename=None):
-        filename = filename or self.choose(
-            T("Fichier de perçage", "Drill file"), "Excellon (*.drl *.xln)")
-        if filename:
-            self.attempt(self._drill, filename)
-
-    def _drill(self, filename):
-        self.engine.editor.selectBlocks(self.importLayer(filename))
-        self.engine.sig.program.emit()
-        self.goto("tool", "Drill", dict(depth=-self.board.value() - 0.2))
-
-    def outline(self, filename=None):
-        filename = filename or self.choose(
-            T("Contour de la carte", "Board outline"),
-            "Gerber (*.gbr *.ger *.gm1 *.gko)")
-        if filename:
-            self.attempt(self._outline, filename)
-
-    def _outline(self, filename):
-        self.engine.editor.selectBlocks(self.importLayer(filename))
-        self.engine.sig.program.emit()
-        self.goto("tool", "Profile", dict(direction="outside"))
 
 
 class Prepare(QTabWidget):

@@ -121,10 +121,15 @@ class Toolpath:
         return p.min(0).astype(float), p.max(0).astype(float)
 
 
+profile = False  # a machine of the library is chosen
+
+
 def travel(axis):
-    """Travel of the machine: the one GRBL reported, else the setting"""
+    """Travel of the machine: the shorter of the profile and of GRBL"""
     value = CNC.vars.get("grbl_" + {"x": "130", "y": "131", "z": "132"}[axis])
     try:
-        return float(value)
+        value = float(value)
+        return (min(value, float(getattr(CNC, "travel_" + axis))) if profile
+                else value)
     except (TypeError, ValueError):
         return float(getattr(CNC, "travel_" + axis))
