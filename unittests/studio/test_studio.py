@@ -403,6 +403,18 @@ class Studio(unittest.TestCase):
         self.assertTrue(CNC.vars.get("errcode"))
         self.e.clearError()
 
+    def test_9j_same_scale_in_the_flat_views(self):
+        v = self.w.view
+        self.w.openFile(SAMPLE)
+        scales = []
+        for name in ("top", "front", "right"):
+            v.setView(name)
+            scales.append(v.scale)
+        self.assertEqual(len(set(scales)), 1)
+        a, b = v.project((0, 0, 0)), v.project((0, 0, 15))
+        self.assertAlmostEqual(a.y() - b.y(), 15 * v.scale, 3)
+        v.setView("3d")
+
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library
         c = library.starters()[0]

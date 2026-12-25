@@ -6,13 +6,13 @@ import math
 import numpy as np
 from OpenGL import GL
 from PySide6.QtCore import QPointF, Qt
-from PySide6.QtGui import QColor, QPainter, QPolygonF, QSurfaceFormat
+from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from CNC import CNC
 
-from .i18n import T
+from .i18n import N, T
 from .theme import colors
 from .toolpath import CUT, RAPID, travel
 
@@ -158,13 +158,20 @@ class View3D(QOpenGLWidget):
             box = np.array([*a, 0.0]), np.array([*b, 0.0])
         lo, hi = box
         self.center = (lo + hi) / 2
-        r, u, _f = self.axes()
         corners = np.array([[x, y, z] for x in (lo[0], hi[0])
                             for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
-        w = np.ptp(corners @ r) or 1.0
-        h = np.ptp(corners @ u) or 1.0
-        self.scale = max(0.05, min((self.width() - 110) / w,
-                                   (self.height() - 130) / h, 200.0))
+        # Top, front and right share one scale: a height or a length looks
+        # the same in all of them
+        now = self.yaw, self.pitch
+        flat = [v for k, v in self.VIEWS.items() if k != "3d"]
+        scale = 200.0
+        for self.yaw, self.pitch in (flat if now in flat else [now]):
+            r, u, _f = self.axes()
+            scale = min(scale,
+                        (self.width() - 110) / (np.ptp(corners @ r) or 1.0),
+                        (self.height() - 130) / (np.ptp(corners @ u) or 1.0))
+        self.yaw, self.pitch = now
+        self.scale = max(0.05, scale)
         self.update()
 
     def setView(self, name):
@@ -353,6 +360,15 @@ class View3D(QOpenGLWidget):
             p.drawPolygon(QPolygonF([
                 QPointF(x, y), QPointF(x + 7, y - t), QPointF(x + 7, y - h),
                 QPointF(x - 7, y - h), QPointF(x - 7, y - t)]))
+        # its height above the zero of the work
+        foot = self.project((w["wx"], w["wy"], 0))
+        if self.engine.connected() and self.pitch < 80 \
+                and (foot - at).manhattanLength() > 12:
+            pen = QPen(QColor(colors["tool"]), 1, Qt.PenStyle.DashLine)
+            p.setPen(pen)
+            p.drawLine(at, foot)
+            p.drawText(at + QPointF(13, -14),
+                       N(f"Z {w['wz']:.2f}"))
         size = 46 / self.scale
         for d, name in (((size, 0, 0), "X"), ((0, size, 0), "Y"),
                         ((0, 0, size), "Z")):
