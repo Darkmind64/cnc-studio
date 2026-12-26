@@ -16,7 +16,7 @@ import Utils
 from CNC import CNC
 
 from . import (APP, __version__, autostart, awake, messages, phone, preflight,
-               recent, sounds, theme, touch)
+               recent, sounds, theme, touch, transfer)
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
@@ -271,6 +271,11 @@ class Settings(Dialog):
         self.showLimits()
         window.engine.sig.state.connect(self.showLimits)
         form = page(T("Téléphone", "Phone"))
+        self.backup = label(T(
+            "Vos machines, vos fraises avec leurs réglages et leurs heures, "
+            "les positions gardées et vos boutons, dans un seul fichier.",
+            "Your machines, your cutters with their settings and hours, the "
+            "places kept and your buttons, in a single file."), soft=True)
         self.phone = QCheckBox(T("Suivre l'usinage depuis un téléphone",
                                  "Follow the machining on a phone"))
         self.phone.setChecked(phone.enabled())
@@ -292,6 +297,14 @@ class Settings(Dialog):
         form.addRow(self.code)
         form.addRow(self.address)
         self.showPhone()
+        form = page(T("Sauvegarde", "Backup"))
+        form.addRow(self.backup)
+        form.addRow(row(button(T("Enregistrer dans un fichier",
+                                 "Save to a file"), self.export),
+                        button(T("Reprendre un fichier", "Take a file"),
+                               self.import_), None))
+        self.told = label()
+        form.addRow(self.told)
         lay.addWidget(label(T(
             f"{APP} {__version__}, fondé sur bCNC {Utils.__version__} de "
             "Vasilis Vlachoudis, Tomas Mudrunka et ses contributeurs. "
@@ -321,6 +334,75 @@ class Settings(Dialog):
         Utils.setBool("Studio", "sound", self.sound.isChecked())
         Utils.setBool("Studio", "notice", self.big.isChecked())
         self.window_.setTouch(self.ui.currentData())
+
+    KIND = "CNC Studio (*.cncstudio)"
+
+    def export(self):
+        import time
+        f = touch.saveFile(self, T("Sauvegarder les réglages",
+                                   "Save the settings"),
+                           os.path.join(os.path.expanduser("~"), time.strftime(
+                               "CNC-Studio-%Y-%m-%d.cncstudio")), self.KIND)
+        if not f:
+            return
+        if not f.lower().endswith(".cncstudio"):
+            f += ".cncstudio"
+        try:
+            transfer.save(self.window_.engine.library, f)
+            self.told.setText(T(f"Enregistré : {f}", f"Saved: {f}"))
+        except OSError as e:
+            messages.tell(self, self.windowTitle(), str(e))
+
+    def import_(self):
+        w = self.window_
+        if w.engine.running:
+            messages.tell(self, self.windowTitle(), T(
+                "Attendez la fin de l'usinage.",
+                "Wait for the end of the machining."))
+            return
+        f = touch.openFile(self, T("Reprendre des réglages",
+                                   "Take settings"),
+                           os.path.expanduser("~"), self.KIND)
+        if not f:
+            return
+        try:
+            d = transfer.read(f)
+        except ValueError as e:
+            messages.tell(self, self.windowTitle(), str(e))
+            return
+        n = [len(d[k]) for k in ("machines", "cutters", "buttons")]
+        how = messages.choose(self, T("Reprendre des réglages",
+                                      "Take settings"), T(
+            f"Ce fichier contient {n[0]} machine(s) à vous, {n[1]} fraise(s) "
+            f"et {n[2]} bouton(s).\n\nCompléter ajoute ce qui manque ici "
+            "sans rien changer d'autre. Remplacer met tout comme dans le "
+            "fichier ; vos réglages actuels sont d'abord copiés dans le "
+            "dossier backup.",
+            f"This file holds {n[0]} machine(s) of yours, {n[1]} cutter(s) "
+            f"and {n[2]} button(s).\n\nComplete adds what is missing here "
+            "and changes nothing else. Replace sets everything as in the "
+            "file; your current settings are first copied to the backup "
+            "folder."), [
+                ("no", T("Annuler", "Cancel"), False),
+                ("replace", T("Remplacer", "Replace"), False),
+                ("add", T("Compléter", "Complete"), True)])
+        try:
+            if how == "add":
+                a, b, c = transfer.add(w.engine.library, d)
+                self.told.setText(T(
+                    f"Ajouté : {a} machine(s), {b} fraise(s), {c} bouton(s)",
+                    f"Added: {a} machine(s), {b} cutter(s), {c} button(s)"))
+            elif how == "replace":
+                transfer.replace(w.engine.library, d)
+                self.told.setText(T("Réglages remplacés",
+                                    "Settings replaced"))
+            else:
+                return
+        except OSError as e:
+            messages.tell(self, self.windowTitle(), str(e))
+        w.libraryChanged()
+        m = w.engine.library.machine()
+        self.machine.setText(fullName(m) if m else T("Aucune", "None"))
 
     def setPhone(self, on):
         Utils.setBool("Studio", "phone", on)
@@ -559,6 +641,7 @@ class Window(QMainWindow):
         self.touchBar.setVisible(on)
         for w in (self.dot, self.state, self.port, self.info):
             w.setVisible(not on)
+        self.bConsole.setText("" if on else T("Console", "Console"))
         self.setup.setTouch(on)
         self.prepare.program.setTouch(on)
         self.setMinimumSize(*((640, 480) if on else self.least()))
@@ -728,8 +811,17 @@ class Window(QMainWindow):
         lay.addWidget(button(T("Ajuster", "Fit"), self.view.fit, icon="fit",
                              flat=True))
         lay.addStretch(1)
-        lay.addWidget(button(T("Console", "Console"), self.toggleConsole,
-                             icon="console", flat=True))
+        self.bPart = button(T("Pièce finie", "Finished part"),
+                            lambda: self.view.setFinished(
+                                self.bPart.isChecked()), flat=True,
+                            checkable=True, tip=T(
+                                "La pièce telle qu'elle sortira, en 3D",
+                                "The part as it will come out, in 3D"))
+        lay.addWidget(self.bPart)
+        self.bConsole = button(T("Console", "Console"), self.toggleConsole,
+                               icon="console", flat=True,
+                               tip=T("Console", "Console"))
+        lay.addWidget(self.bConsole)
         return bar
 
     def makeConsole(self):
@@ -809,6 +901,13 @@ class Window(QMainWindow):
             self.setMode(0)
             self.prepare.setCurrentIndex(0)
             self.prepare.tools.open(self.engine.tools[name], values)
+
+    def libraryChanged(self):
+        self.prepare.tools.refill()
+        self.prepare.circuit.refill()
+        self.setup.macros.fill()
+        self.view.outdated()
+        self.engine.sig.state.emit()
 
     def chooseMachine(self):
         """At the first start"""
@@ -1116,6 +1215,7 @@ class Window(QMainWindow):
         self.setup.jog.halt()
         touch.set_(self, False)
         self.phone.set_(False)
+        self.view.end()
         e.shutdown()
         awake.keep(False)
         ev.accept()

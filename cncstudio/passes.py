@@ -12,6 +12,7 @@ from . import library
 from .i18n import N, T
 
 COPPER, OUTLINE, DRILL = "copper", "outline", "drill"
+BOARD = "fr4"  # material of a circuit, whatever the one chosen
 
 
 def findFiles(folder, back=False):
@@ -57,6 +58,7 @@ class Builder:
         self.engine, self.back = engine, back
         self.box = None
         self.notes = []
+        self.bridges = []  # zones where two tracks stay joined
 
     # Board corner at X0 Y0, turned over for the back side
     def place(self):
@@ -133,6 +135,7 @@ class Builder:
         wide = library.width(engraver, depth)
         copper = blocksOf(files[COPPER], wide)
         self.measure(outline or [b for b in copper if "copper" in b.name()])
+        self.close([b for b in copper if "copper" in b.name()], wide)
 
         # --- engraving: between the copper of the tracks
         self.load(copper, lambda b: "isolation" in b.name())
@@ -154,7 +157,7 @@ class Builder:
                 if b.name().endswith("slots"):
                     slots.append((size, b))
                     continue
-                c = lib.drillFor(size)
+                c = lib.suited(lib.drillFor(size), BOARD)
                 lib.apply(c)
                 self.load([b])
                 self.place()
@@ -184,10 +187,32 @@ class Builder:
         lib.apply()
         return out
 
+    def close(self, copper, wide):
+        """Tracks closer than the width engraved"""
+        from . import fit
+        if not copper:
+            return
+        self.load(copper)
+        self.place()
+        self.bridges, least = fit.tooClose(
+            fit.shapes(self.engine, self.engine.editor.blocks), wide)
+        if self.bridges:
+            self.notes.append(N(T(
+                f"{len(self.bridges)} endroit(s) où des pistes sont plus "
+                f"proches ({least:.2f} mm) que la largeur gravée "
+                f"({wide:.2f} mm) : elles resteraient reliées. Ils sont en "
+                "rouge sur la vue. Gravez moins profond ou prenez une pointe "
+                "plus fine.",
+                f"{len(self.bridges)} place(s) where tracks are closer "
+                f"({least:.2f} mm) than the width engraved ({wide:.2f} mm): "
+                "they would stay joined. They are red in the view. Engrave "
+                "less deep or take a thinner bit.")))
+
     # Slots: the largest cutter that goes in, the widest slots first
     def slots(self, slots, thickness):
         lib = self.engine.library
-        mills = sorted((c for c in lib.cutters if c["kind"] == library.MILL),
+        mills = sorted((lib.suited(c, BOARD) for c in lib.cutters
+                        if c["kind"] == library.MILL),
                        key=lambda c: -c["diameter"])
         by = {}
         for size, b in slots:

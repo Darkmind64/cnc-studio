@@ -137,6 +137,7 @@ class Engine(Sender):
         self.done0 = 0.0        # part done before it was resumed
         self.asked = False      # the pause comes from the user
         self.duration = 0.0
+        self.cutting = 0.0      # seconds of this program, pauses left out
         CNC.vars["state"] = NOT_CONNECTED
         self.lastProcessedPath = 0
         self.timer = QTimer()
@@ -800,7 +801,10 @@ class Engine(Sender):
             self._t0 = now
             if self.running:
                 self.asked = False
+                self.cutting = 0.0
             elif self.job == "program":
+                if not self.simulator:
+                    self.library.wear(self.inUse(), self.cutting)
                 if self.complete_():
                     self.memory.forget()
                 else:
@@ -811,12 +815,18 @@ class Engine(Sender):
                     self.sig.finished.emit(self.complete_())
                 self.sig.zero.emit()
         if self.running:
+            if self.job == "program" and self.hwState() == "Run":
+                self.cutting += now - self._last
             if self._pause:
                 self._t0 += now - self._last
             elif self.job == "program" and now - self.memory.saved > 2:
                 self.memory.note()
             self.sig.progress.emit(self._acked, max(self.total, 1))
         self._last = now
+
+    def inUse(self):
+        """Name of the cutter the program needs"""
+        return self.passCutter or self.library.cutterName
 
     # Block and line of the program being machined
     def current(self):

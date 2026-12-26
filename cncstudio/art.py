@@ -717,3 +717,89 @@ def icon(c):
 def cutterPicture(c, size=ICON, sizes=False):
     w, h = size.width(), size.height()
     return Picture(cutter(c, w, h, sizes), w, h, size)
+
+
+class Scheme(Picture):
+    """The dimensioned drawing of the open tool"""
+
+    def __init__(self):
+        from . import scheme
+        super().__init__("", scheme.W, scheme.H, QSize(scheme.W, scheme.H),
+                         tile=True)
+        self.draw, self.tool, self.active = scheme.draw, None, ""
+
+    def set_(self, tool):
+        self.tool, self.active = tool, ""
+        self.setVisible(self.draw(tool) is not None)
+        self.update()
+
+    def light(self, name):
+        self.active = name
+        self.update()
+
+    def paintEvent(self, ev):
+        body = self.tool and self.draw(self.tool, self.active)
+        if body and body != self.body:
+            self.body, self.done = body, None
+        super().paintEvent(ev)
+
+
+# --- machines: a bench of the right proportions, not a portrait
+BENCH = QSize(60, 44)
+SHUT = {"cubiko"}  # in a case
+
+
+def bench(m, w, h):
+    x, y, z = (float(m[a]) for a in "xyz")
+    big = max(x, y, z * 1.6)
+    X, Y, Z = (max(v / big, .28) for v in (x, y, z * 1.6))
+    a, b = math.cos(math.radians(24)), math.sin(math.radians(24))
+    lean = b * (X + Y) + .56 + Z * .95
+    k = min((w - 6) / (a * (X + Y) + .16), (h - 6) / lean)
+    ox = w / 2 + (Y - X) * a * k / 2
+    oy = h - 3 - .12 * k
+
+    def at(u, v, t=0.0):
+        return (ox + (u - v) * a * k, oy - (u + v) * b * k - t * k)
+
+    def face(color, *pts):
+        return area(line([at(*p) for p in pts], True), color,
+                    f'stroke="{INK}" stroke-width="{max(.6, k / 90):.2f}" '
+                    'stroke-linejoin="round"')
+
+    def bar(u0, v0, t0, u1, v1, t1, tones=("#c9d2dc", "#93a0ae", "#77848f")):
+        return (face(tones[0], (u0, v0, t1), (u1, v0, t1), (u1, v1, t1),
+                     (u0, v1, t1))
+                + face(tones[1], (u0, v0, t0), (u1, v0, t0), (u1, v0, t1),
+                       (u0, v0, t1))
+                + face(tones[2], (u0, v0, t0), (u0, v1, t0), (u0, v1, t1),
+                       (u0, v0, t1)))
+    top = .22 + Z * .95
+    wood = WOOD, "#c1935a", "#a87c46"
+    out = bar(0, 0, -.12, X, Y, 0) + bar(.1 * X, .12 * Y, 0, .9 * X, .7 * Y,
+                                         .06, wood)
+    g = .56 * Y  # the gantry
+    out += bar(X * .93, g, 0, X, g + .12, top)
+    out += bar(0, g, top - .2, X, g + .1, top)
+    c = .5 * X
+    dark = "#6b7785", "#4b5662", "#39434e"
+    out += bar(c - .1, g - .1, top - .34, c + .1, g, top + .06)
+    out += bar(c - .06, g - .2, top - .42, c + .06, g - .1, top + .12, dark)
+    x0, y0 = at(c, g - .15, top - .42)
+    out += path(f"M{x0:.1f} {y0:.1f}V{y0 + .16 * k:.1f}", TIP,
+                max(1.4, k / 36))
+    out += bar(0, g, 0, X * .07, g + .12, top)
+    if m.get("id") in SHUT:
+        t = top + .16
+        edge = f'stroke="@accent" stroke-width="{max(1, k / 60):.1f}" ' \
+            'stroke-linejoin="round" fill-opacity=".13"'
+        for pts in (((0, 0, 0), (X, 0, 0), (X, 0, t), (0, 0, t)),
+                    ((0, 0, 0), (0, Y, 0), (0, Y, t), (0, 0, t)),
+                    ((0, 0, t), (X, 0, t), (X, Y, t), (0, Y, t))):
+            out += area(line([at(*p) for p in pts], True), "@accent", edge)
+    return out
+
+
+def benchIcon(m):
+    w, h = BENCH.width(), BENCH.height()
+    return QIcon(render(bench(m, w, h), w, h, BENCH, 3.0))

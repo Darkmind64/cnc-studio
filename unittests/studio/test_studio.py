@@ -11,9 +11,11 @@ REPO = os.path.abspath(os.path.join(HERE, "..", ".."))
 sys.path.insert(0, REPO)
 os.environ["CNCSTUDIO_CONFIG"] = tempfile.mkdtemp()
 
-from PySide6.QtCore import QPoint, Qt, QTimer  # noqa: E402
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
+from PySide6.QtGui import QFocusEvent  # noqa: E402
+from PySide6.QtWidgets import (QApplication, QLabel, QPushButton,  # noqa: E402
+                               QWidget)
 
 qt = QApplication.instance() or QApplication([])
 from cncstudio.bootstrap import load  # noqa: E402
@@ -26,7 +28,7 @@ from cncstudio import awake, catalog, messages, preflight, touch  # noqa: E402
 from cncstudio import autostart, macros, passes, recent  # noqa: E402
 from cncstudio import resume, sounds, updater  # noqa: E402
 from cncstudio.dialogs import Cutters  # noqa: E402
-from cncstudio.i18n import T  # noqa: E402
+from cncstudio.i18n import N, T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
 from cncstudio.toolpath import Toolpath  # noqa: E402
 from cncstudio.window import Settings, Window, qr  # noqa: E402
@@ -1433,6 +1435,336 @@ class Studio(unittest.TestCase):
         d.w["diameter"].setValue(2.5)
         self.assertNotEqual(before, d.picture.grab().toImage())
         d.close()
+
+    # --- 0.16.0
+    def shapesOf(self, *boxes):
+        """A program of rectangles: x0, y0, x1, y1, radius"""
+        e = self.w.engine
+        e.cancelPreview()
+        e.gcode.init()
+        e.gcode.headerFooter()
+        e.refresh()
+        for x0, y0, x1, y1, r in boxes:
+            self.assertTrue(e.previewTool(self.with_(
+                "SimpleRectangle", xstart=x0, ystart=y0, xend=x1, yend=y1,
+                radius=r, depth=0)))
+            e.keepPreview()
+
+    def with_(self, name, **values):
+        tool = self.w.engine.tools[name]
+        for k, v in values.items():
+            tool[k] = v
+        return tool
+
+    def testFinishedPart(self):
+        """The heights are those of the cut, a rapid through is seen"""
+        from cncstudio import library, solid
+        C, R = 1, 0
+
+        def cut(rows, c, thick=5.0, cells=60000):
+            seg = np.array([r[:6] for r in rows], np.float32)
+            kind = np.array([r[6] for r in rows], np.uint8)
+            return solid.machine(seg, kind, c, thick, cells)
+
+        def at(got, x, y):
+            H, G, xs, ys = got
+            i, j = abs(xs - x).argmin(), abs(ys - y).argmin()
+            return float(H[j, i]), bool(G[j, i])
+        flat = library.cutter("", "mill", 4)
+        slot_ = [(0, 0, 3, 0, 0, -2, C), (0, 0, -2, 40, 30, -2, C)]
+        got = cut(slot_, flat)
+        self.assertAlmostEqual(at(got, 20, 15)[0], -2, 4)
+        self.assertEqual(at(got, 5, 25), (0.0, False))
+        # width of the slot, measured on its surface
+        H, _G, xs, _ys = got
+        wide = (H < 0).sum() * (xs[1] - xs[0]) ** 2
+        self.assertAlmostEqual(wide, 50 * 4 + 3.1416 * 4, delta=6)
+        ball = cut(slot_, library.cutter("", "ball", 4))
+        self.assertAlmostEqual(at(ball, 20, 15)[0], -2, 1)
+        self.assertGreater(at(ball, 20 - 1.5 * .6, 15 + 1.5 * .8)[0], -1.75)
+        v = library.cutter("", "vbit", 0.2, 90, 1)
+        vee = cut([(0, 0, -1, 30, 0, -1, C)], v)
+        self.assertAlmostEqual(at(vee, 15, 0)[0], -1, delta=.05)
+        self.assertAlmostEqual(at(vee, 15, .6)[0], -.5, delta=.12)
+        self.assertEqual(at(vee, 15, 1.4)[0], 0)
+        ramp = cut([(0, 0, 0, 40, 0, -4, C)], flat)
+        self.assertAlmostEqual(at(ramp, 20, 0)[0], -2, delta=.1)
+        # a rapid in the open slot is fine, one across the material is not
+        self.assertFalse(cut([*slot_, (40, 30, -2, 0, 0, -2, R)],
+                             flat)[1].any())
+        bad = cut([*slot_, (40, 30, -2, 40, 0, -2, R)], flat)
+        self.assertTrue(at(bad, 40, 10)[1])
+        self.assertIsNone(cut([(0, 0, 1, 9, 0, 1, C)], flat))
+        deep = cut([(0, 0, -6, 30, 0, -6, C)], flat)
+        m = solid.mesh(*deep, 5.0, solid.TONES["wood"])
+        self.assertGreater(m.through, 0)
+        self.assertLess(int(m.index.max()), len(m.vertices))
+        self.assertAlmostEqual(float(m.vertices[:, 2].min()), -5, 4)
+        # tiny moves joined: same result
+        many = [(i * .01, 0, -1, (i + 1) * .01, 0, -1, C)
+                for i in range(3000)]
+        self.assertAlmostEqual(at(cut(many, flat), 15, 1.5)[0], -1, 3)
+
+        w, e = self.w, self.w.engine
+        self.shapesOf((0, 0, 40, 30, 0))
+        e.editor.blocks = [1]
+        e.previewTool(self.with_("Cut", depth=-2, surface=0, stepz=1))
+        e.keepPreview()
+        w.bPart.click()
+        self.assertTrue(wait(lambda: w.view.stock is not None))
+        self.assertIsNotNone(w.view.stock.index)
+        w.view.grab()
+        before = w.view.stock
+        e.undo()
+        self.assertTrue(wait(lambda: w.view.stock not in (None, before)))
+        self.assertIsNone(w.view.stock.index)
+        self.assertTrue(w.view.legend())
+        w.bPart.click()
+        self.assertFalse(w.view.finished)
+
+    def testPartWaitsForMachine(self):
+        """Nothing is computed while a program is sent"""
+        w, e = self.w, self.w.engine
+        w.view.finished = True
+        real, e.running = e.running, True
+        try:
+            w.view.outdated()
+            w.view.compute()
+            self.assertIsNone(w.view.work)
+            self.assertTrue(w.view.legend())
+        finally:
+            e.running = real
+            w.view.setFinished(False)
+
+    def testCutterTooLarge(self):
+        from shapely.geometry import Polygon, box
+        from cncstudio import fit
+        self.assertEqual(fit.missed(box(0, 0, 20, 10), 3), [])
+        self.assertEqual(len(fit.missed(box(0, 0, 20, 2), 3)), 1)
+        self.assertEqual(fit.missed(box(0, 0, 20, 3), 3), [])
+        dog = box(0, 0, 10, 10).union(box(9, 4, 21, 6)).union(
+            box(20, 0, 30, 10))
+        self.assertEqual(len(fit.missed(dog, 3)), 1)
+        self.assertEqual(fit.missed(dog, 1.9), [])
+        self.assertEqual(fit.missed(dog, 12, "outside")[0].is_empty, False)
+        self.assertEqual(fit.missed(box(0, 0, 9, 9), 5, "outside"), [])
+        star = Polygon([(0, 0), (10, 1), (0, 2)])
+        self.assertTrue(fit.missed(star, 1))
+        # islands: 2 mm left beside one
+        self.assertTrue(fit.zones([box(0, 0, 20, 20), box(2, 5, 12, 15)], 3,
+                                  "inside", True))
+        self.assertFalse(fit.zones([box(0, 0, 20, 20), box(5, 5, 12, 15)], 3,
+                                   "inside", True))
+        # tracks: a pad in the hole of a plane
+        plane, hole, pad = box(0, 0, 20, 20), box(5, 5, 11, 11), \
+            box(5.2, 5.2, 10.8, 10.8)
+        close, least = fit.tooClose([plane, hole, pad], .3)
+        self.assertTrue(close)
+        self.assertAlmostEqual(least, .2, 3)
+        self.assertEqual(fit.tooClose([plane, hole, pad], .15), ([], None))
+
+        w, e = self.w, self.w.engine
+        w.setMode(0)
+        w.prepare.setCurrentIndex(0)
+        lib = e.library
+        old = lib.cutterName
+        mill = next(c for c in lib.cutters if c["diameter"] == 3.175)
+        lib.setCutter(mill["name"])
+        self.shapesOf((0, 0, 2.2, 30, 0))
+        e.editor.blocks = [1]
+        form = w.prepare.tools.form
+        w.prepare.tools.open(e.tools["Pocket"])
+        self.assertTrue(w.view.zones["fit"])
+        self.assertIn(mill["name"], form.large.text())
+        self.assertIn(N("2"), form.large.text())
+        w.prepare.tools.setCutter(next(
+            c["name"] for c in lib.cutters if c["diameter"] == 1.0))
+        self.assertFalse(w.view.zones["fit"])
+        form.leave()
+        self.assertFalse(w.view.zones["fit"])
+        lib.setCutter(old)
+
+    def testMaterials(self):
+        from cncstudio import library, materials
+        cubiko = self.w.engine.library.machine("cubiko")
+        for c in library.starters() + [library.cutter("", "ball", 6),
+                                       library.cutter("", "mill", 25)]:
+            for key in materials.ROWS:
+                for m in (cubiko, None, dict(rpm=None, feed=None)):
+                    v = materials.suggest(c, key, m)
+                    self.assertLessEqual(v["feedz"], v["feed"])
+                    self.assertLessEqual(v["feed"], 1000)
+                    self.assertGreaterEqual(v["feedz"], 10)
+                    self.assertLessEqual(v["rpm"], 12000)
+                    self.assertLessEqual(v["stepz"], max(
+                        3, c["diameter"]))
+        m = library.cutter("", "mill", 3.175)
+        soft, alu = (materials.suggest(m, k, cubiko) for k in ("soft", "alu"))
+        self.assertTrue(600 <= soft["feed"] <= 1200)
+        self.assertTrue(.1 <= alu["stepz"] <= .5)
+        w, lib = self.w, self.w.engine.library
+        tab, old = w.prepare.tools, lib.cutterName
+        c = lib.raw(lib.cutters[1]["name"])
+        general = {k: c[k] for k in materials.KEYS}
+        tab.setCutter(c["name"])
+        tab.setMaterial("mdf")
+        self.assertEqual(CNC.vars["cutfeed"], general["feed"])
+        ask, messages.ask = messages.ask, lambda *a: True
+        try:
+            tab.suggest()
+        finally:
+            messages.ask = ask
+        v = materials.suggest(c, "mdf", lib.machine())
+        self.assertEqual(CNC.vars["cutfeed"], v["feed"])
+        self.assertEqual({k: c[k] for k in general}, general)
+        self.assertEqual(lib.cutter(c["name"], "fr4")["feed"],
+                         general["feed"])
+        # the dialog changes the speeds of the material shown only
+        d = Cutters(w.engine, w)
+        self.assertEqual(d.material.currentData(), "mdf")
+        self.assertEqual(d.w["feed"].value(), v["feed"])
+        d.w["feed"].setValue(333)
+        d.store()
+        self.assertEqual(lib.suited(c, "mdf")["feed"], 333)
+        self.assertEqual(c["feed"], general["feed"])
+        d.material.setCurrentIndex(0)
+        self.assertEqual(d.w["feed"].value(), general["feed"])
+        d.close()
+        self.assertEqual(w.engine.tools["EndMill"].n, len(lib.cutters))
+        c.pop("by")
+        tab.setMaterial("")
+        lib.setCutter(old)
+
+    def testWear(self):
+        self.connect()
+        e, lib = self.w.engine, self.w.engine.library
+        c = lib.raw()
+        c.pop("used", None)
+        try:
+            for count in (False, True):
+                e.simulator = None if count else self.sim
+                e.gcode.init()
+                e.gcode.headerFooter()
+                e.gcode.addBlockFromString(
+                    "a", "G21G90\nG1X0F600\nG1X12\nG1X0")
+                e.refresh()
+                e.start()
+                self.assertTrue(wait(lambda: e.running))
+                self.assertTrue(wait(e.free, 30))
+                wait(lambda: False, .2)
+                self.assertEqual("used" in c, count)
+            self.assertTrue(.1 < c["used"] < 12, c["used"])
+            c["limit"] = 3600
+            self.assertIsNone(lib.worn())
+            c["used"] = 4000
+            self.assertIs(lib.worn(), c)
+            self.assertTrue(any(c["name"] in r[1] and r[0] == "warn"
+                                for r in preflight.run(e)))
+            d = Cutters(e, self.w)
+            self.assertEqual(d.used.text(), "1 h 06")
+            d.reset()
+            self.assertNotIn("used", c)
+            d.close()
+        finally:
+            e.simulator = None
+            c.pop("used", None)
+            c.pop("limit", None)
+            e.close()
+
+    def testTransfer(self):
+        import copy
+        import json
+        from cncstudio import library, transfer
+        lib = self.w.engine.library
+        keep = copy.deepcopy((lib.own, lib.cutters, lib.places, lib.machineId,
+                              lib.cutterName, lib.material, macros.read()))
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "a.cncstudio")
+        try:
+            m = lib.addMachine(dict(lib.machine("cubiko"), brand="",
+                                    name="À moi", x=99))
+            lib.places[m["id"]] = [["Bride", -10.0, -20.0]]
+            lib.keepSpeeds(lib.cutters[0], "pom", dict(
+                feed=111.0, feedz=22.0, stepz=.1, rpm=9000))
+            lib.cutters[0]["used"] = 60.0
+            macros.write([dict(name="Haut", lines=["G53G0Z0"])])
+            lib.setMachine(m["id"])
+            transfer.save(lib, f)
+            got = transfer.read(f)
+            mine = copy.deepcopy(lib.cutters)
+            # on another computer, nothing here is lost
+            lib.own, lib.places = [], {}
+            lib.addMachine(dict(m, name="Autre"))
+            lib.cutters = [library.cutter(mine[0]["name"], "mill", 9)]
+            macros.write([dict(name="Bas", lines=["M5"])])
+            n = transfer.add(lib, copy.deepcopy(got))
+            self.assertEqual(n, [1, len(mine) - 1, 1])
+            self.assertEqual(lib.cutters[0]["diameter"], 9)
+            new = next(x for x in lib.own if x["name"] == "À moi")
+            self.assertEqual(lib.places[new["id"]][0][0], "Bride")
+            self.assertEqual([b["name"] for b in macros.read()],
+                             ["Bas", "Haut"])
+            self.assertEqual(transfer.add(lib, copy.deepcopy(got)),
+                             [0, 0, 0])
+            transfer.replace(lib, copy.deepcopy(got))
+            self.assertEqual(lib.machine()["name"], "À moi")
+            self.assertEqual(lib.suited(lib.cutters[0], "pom")["feed"], 111)
+            self.assertEqual([c["name"] for c in lib.cutters],
+                             [c["name"] for c in mine])
+            back = os.path.join(Utils.configDir, "backup")
+            self.assertTrue(1 <= len(os.listdir(back)) <= 5)
+            # a wrong file changes nothing
+            whole = json.load(open(f, encoding="utf-8"))
+            for change in (dict(format="x"), dict(version=2),
+                           dict(cutters=[]), dict(cutters=[{}]),
+                           dict(machines=[dict(m, x="a")]),
+                           dict(machines=[dict(m, x=float("nan"))]),
+                           dict(cutters=[dict(mine[0], feed=-4)]),
+                           dict(buttons=[dict(name="", lines=[])])):
+                with open(f, "w", encoding="utf-8") as out:
+                    json.dump({**whole, **change}, out)
+                self.assertRaises(ValueError, transfer.read, f)
+            for raw in (b"", b"[]", b"\xff\xfe", b"{"):
+                with open(f, "wb") as out:
+                    out.write(raw)
+                self.assertRaises(ValueError, transfer.read, f)
+        finally:
+            (lib.own, lib.cutters, lib.places, lib.machineId, lib.cutterName,
+             lib.material, rows) = keep
+            macros.write(rows)
+            lib.apply()
+            lib.save()
+            self.w.libraryChanged()
+
+    def testSchemes(self):
+        """Every value a drawing shows is one of the tool, and lights up"""
+        from PySide6.QtCore import QByteArray
+        from PySide6.QtSvg import QSvgRenderer
+        from cncstudio import art, library, scheme
+        e = self.w.engine
+        for name in scheme.ART:
+            tool = e.tools[name]
+            d = scheme.Dims(tool, "")
+            plain = scheme.ART[name](d)
+            known = {v[0] for v in tool.variables}
+            self.assertLessEqual(d.names, known, name)
+            for n in d.names:
+                body = scheme.draw(tool, n)
+                self.assertNotEqual(body, plain)
+                self.assertTrue(QSvgRenderer(QByteArray((
+                    '<svg xmlns="http://www.w3.org/2000/svg">'
+                    f"{body}</svg>").encode())).isValid(), name)
+        w = self.w
+        w.prepare.tools.open(e.tools["Cut"])
+        form = w.prepare.tools.form
+        field = next(x for x in form.box.findChildren(QWidget)
+                     if x.property("variable") == "stepz")
+        form.eventFilter(field, QFocusEvent(QEvent.Type.FocusIn))
+        self.assertEqual(form.scheme.active, "stepz")
+        form.leave()
+        for m in library.builtinMachines():
+            self.assertNotIn("nan", art.bench(m, 168, 112))
+        art.bench(dict(id="own1", x=1, y=5000, z=1), 60, 44)
 
 
 if __name__ == "__main__":

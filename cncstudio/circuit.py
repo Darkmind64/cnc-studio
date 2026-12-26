@@ -22,6 +22,7 @@ class CircuitTab(Panel):
 
     def __init__(self, engine, goto):
         super().__init__()
+        self.bridges = []
         self.engine, self.goto = engine, goto
         self.files = {}
         self.passes, self.active = [], None
@@ -130,7 +131,7 @@ class CircuitTab(Panel):
                               and not self.engine.running)
 
     def showWidth(self):
-        c = self.engine.library.cutter(self.engraver.currentText())
+        c = self.engine.library.raw(self.engraver.currentText())
         w = library.width(c, self.depth.value())
         self.wide.setText(N(T(f"Largeur gravée à cette profondeur : "
                               f"{w:.2f} mm",
@@ -151,9 +152,11 @@ class CircuitTab(Panel):
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             made = b.build(self.files,
-                           lib.cutter(self.engraver.currentText()),
+                           lib.cutter(self.engraver.currentText(),
+                                      passes.BOARD),
                            self.depth.value(),
-                           lib.cutter(self.outliner.currentText()),
+                           lib.cutter(self.outliner.currentText(),
+                                      passes.BOARD),
                            self.board.value(), self.tabs.value())
         except Exception as error:
             Utils.addException()
@@ -166,7 +169,7 @@ class CircuitTab(Panel):
         finally:
             QApplication.restoreOverrideCursor()
         self.passes, self.active = made, None
-        self.notes = b.notes
+        self.notes, self.bridges = b.notes, b.bridges
         e.passCutter = None
         if made:
             self.load(made[0])
@@ -185,11 +188,19 @@ class CircuitTab(Panel):
         passes.show(e, p)
         e.gcode.resetModified()
         self.window().view.fit()
+        self.showBridges()
         self.fill()
+
+    def showBridges(self):
+        """Tracks too close to be parted, on the engraving"""
+        self.window().view.setZones(
+            "bridges", self.bridges if self.active
+            and self.active.kind == passes.COPPER else [])
 
     def closed(self):
         """Another program was opened"""
         self.passes, self.active = [], None
+        self.showBridges()
         self.engine.passCutter = None
         self.fill()
 

@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Windows of the libraries: machines and cutters."""
+import copy
+
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QHBoxLayout, QLineEdit, QListWidget,
                                QListWidgetItem, QSpinBox,
@@ -7,7 +9,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
 
 from PySide6.QtCore import QSize, Qt
 
-from . import art, library
+from . import art, library, materials
 from . import messages
 from .i18n import N, T
 from .library import grbl
@@ -31,7 +33,7 @@ class Machines(Dialog):
         self.engine, self.lib = engine, engine.library
         self.loading = False
         self.setWindowTitle(T("Bibliothèque de machines", "Machine library"))
-        self.resize(860, 580)
+        self.resize(900, 640)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(12)
@@ -44,7 +46,8 @@ class Machines(Dialog):
                                          "Search a machine"))
         self.search.textChanged.connect(lambda _t: self.fill())
         self.list = QListWidget()
-        self.list.setMinimumWidth(310)
+        self.list.setIconSize(art.BENCH)
+        self.list.setMinimumWidth(330)
         self.list.currentItemChanged.connect(lambda *_a: self.show_())
         left.addWidget(self.search)
         left.addWidget(self.list, 1)
@@ -62,8 +65,16 @@ class Machines(Dialog):
         body.addWidget(box, 1)
         self.title = label(h=1)
         self.note = label(soft=True)
-        right.addWidget(self.title)
-        right.addWidget(self.note)
+        self.picture = art.Picture("", 168, 112, QSize(168, 112))
+        texts = QVBoxLayout()
+        texts.addWidget(self.title)
+        texts.addWidget(self.note)
+        texts.addStretch(1)
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        head.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
+        head.addLayout(texts, 1)
+        right.addLayout(head)
         self.fields = QWidget()
         form = QFormLayout(self.fields)
         form.setContentsMargins(0, 0, 0, 0)
@@ -119,6 +130,7 @@ class Machines(Dialog):
             it = QListWidgetItem(
                 text + ("  ✓" if m["id"] == self.lib.machineId else "")
                 + "\n" + describe(m))
+            it.setIcon(art.benchIcon(m))
             it.setData(Qt.ItemDataRole.UserRole, m["id"])
             self.list.addItem(it)
             if m["id"] == select:
@@ -138,6 +150,7 @@ class Machines(Dialog):
         if self.loading or m is None:
             return
         given = bool(m.get("builtin"))
+        self.picture.set_(art.bench(m, 168, 112))
         self.title.setText(fullName(m))
         note = m.get("note", "")
         if given:
@@ -221,7 +234,7 @@ class Cutters(Dialog):
         self.engine, self.lib = engine, engine.library
         self.loading = False
         self.setWindowTitle(T("Bibliothèque de fraises", "Cutter library"))
-        self.resize(760, 520)
+        self.resize(780, 660)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 18, 20, 18)
         lay.setSpacing(12)
@@ -277,12 +290,31 @@ class Cutters(Dialog):
                 ("angle", T("Angle", "Angle"))):
             form.addRow(text, self.w[key])
         form.addRow(T("Dents", "Flutes"), self.flutes)
+        self.material = QComboBox()
+        self.material.addItem(T("En général", "In general"), "")
+        for k, text in materials.names().items():
+            self.material.addItem(text, k)
+        self.material.setCurrentIndex(max(0, self.material.findData(
+            self.lib.material)))
+        self.material.currentIndexChanged.connect(lambda _i: self.speeds())
+        self.bSuggest = button(T("Proposer", "Suggest"), self.suggest, tip=T(
+            "Valeurs de départ pour cette matière, à essayer sur une chute",
+            "Starting values for this material, to try on a scrap"))
+        form.addRow(T("Matière", "Material"),
+                    row((self.material, 1), self.bSuggest))
         for key, text in (
                 ("feed", T("Avance X/Y", "Feed X/Y")),
                 ("feedz", T("Avance Z", "Feed Z")),
                 ("stepz", T("Profondeur par passe", "Depth per pass")),
                 ("rpm", T("Broche", "Spindle"))):
             form.addRow(text, self.w[key])
+        self.used = label()
+        self.bReset = button(T("Remettre à zéro", "Reset"), self.reset)
+        form.addRow(T("Temps d'usinage", "Time used"),
+                    row((self.used, 1), self.bReset))
+        self.limit = number(0, 0, 1000, 1, 1, " h")
+        self.limit.setSpecialValueText(T("aucun", "none"))
+        form.addRow(T("Rappel d'usure après", "Remind after"), self.limit)
         form.addRow(button(T("Enregistrer la fraise", "Save the cutter"),
                            self.store))
         lay.addWidget(label(T(
@@ -319,9 +351,39 @@ class Cutters(Dialog):
         self.name.setText(c["name"])
         self.kind.setCurrentIndex(self.kind.findData(c["kind"]))
         self.flutes.setValue(int(c["flutes"]))
-        for k, w in self.w.items():
-            w.setValue(c[k])
+        for k in "diameter", "angle":
+            self.w[k].setValue(c[k])
         self.angle.setEnabled(c["kind"] == library.VBIT)
+        self.limit.setValue(c.get("limit", 0) / 3600)
+        self.speeds()
+        self.showUsed()
+
+    def speeds(self):
+        """Those of the material, the general ones when it has none"""
+        c, key = self.current(), self.material.currentData()
+        if c:
+            for k, v in self.lib.suited(c, key).items():
+                if k in materials.KEYS:
+                    self.w[k].setValue(v)
+        self.bSuggest.setEnabled(bool(key))
+
+    def suggest(self):
+        c = library.cutter("", self.kind.currentData(),
+                           self.w["diameter"].value(), self.angle.value(),
+                           self.flutes.value())
+        for k, v in materials.suggest(c, self.material.currentData(),
+                                      self.lib.machine()).items():
+            self.w[k].setValue(v)
+
+    def showUsed(self):
+        s = int(self.current().get("used", 0) / 60)
+        self.used.setText(f"{s // 60} h {s % 60:02d}")
+        self.bReset.setEnabled(bool(self.current().get("used")))
+
+    def reset(self):
+        self.current().pop("used", None)
+        self.lib.save()
+        self.showUsed()
 
     def draw(self):
         """The cutter as typed, before it is saved"""
@@ -346,7 +408,9 @@ class Cutters(Dialog):
 
     def copy(self):
         if self.current():
-            self.add(dict(self.current()))
+            c = copy.deepcopy(self.current())
+            c.pop("used", None)  # another cutter, a new one
+            self.add(c)
 
     def delete(self):
         c = self.current()
@@ -365,8 +429,13 @@ class Cutters(Dialog):
             return
         active = c["name"] == self.lib.cutterName
         c.update(name=self.free(name, c), kind=self.kind.currentData(),
-                 flutes=self.flutes.value(),
-                 **{k: w.value() for k, w in self.w.items()})
+                 flutes=self.flutes.value(), limit=round(
+                     self.limit.value() * 3600),
+                 **{k: self.w[k].value() for k in ("diameter", "angle")})
+        speeds = {k: self.w[k].value() for k in materials.KEYS}
+        key = self.material.currentData()
+        if speeds != {k: self.lib.suited(c, key)[k] for k in speeds}:
+            self.lib.keepSpeeds(c, key, speeds)
         if c["kind"] != library.VBIT:
             c["angle"] = 0.0
         if active:

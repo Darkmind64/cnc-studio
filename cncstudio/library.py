@@ -139,6 +139,7 @@ class Library:
         self.machineId = data.get("machine", "")
         self.cutterName = data.get("cutter", self.cutters[0]["name"])
         self.places = data.get("places", {})  # machine: [name, x, y]
+        self.material = data.get("material", "")
         self.apply()
 
     def save(self):
@@ -146,7 +147,7 @@ class Library:
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(machines=self.own, cutters=self.cutters,
                            machine=self.machineId, cutter=self.cutterName,
-                           places=self.places),
+                           places=self.places, material=self.material),
                       f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.path)
 
@@ -200,10 +201,44 @@ class Library:
         return out
 
     # --- cutters
-    def cutter(self, name=None):
+    def raw(self, name=None):
         name = self.cutterName if name is None else name
         return next((c for c in self.cutters if c["name"] == name),
                     self.cutters[0])
+
+    def cutter(self, name=None, material=None):
+        """With its speeds for a material, the chosen one if none is given.
+        Its general speeds when none were kept for this material"""
+        return self.suited(self.raw(name), material)
+
+    def suited(self, c, material=None):
+        key = self.material if material is None else material
+        return {**c, **c.get("by", {}).get(key, {})}
+
+    def setMaterial(self, key):
+        self.material = key
+        self.apply()
+        self.save()
+
+    def keepSpeeds(self, c, key, values):
+        """Speeds of a cutter for a material, or in general without one"""
+        (c.setdefault("by", {}).setdefault(key, {}) if key
+         else c).update(values)
+        self.apply()
+        self.save()
+
+    def wear(self, name, seconds):
+        """Time spent cutting, by cutter"""
+        c = next((c for c in self.cutters if c["name"] == name), None)
+        if c is not None and seconds > 0:
+            c["used"] = round(c.get("used", 0) + seconds, 1)
+            self.save()
+
+    def worn(self, name=None):
+        """The cutter if it went past its reminder"""
+        c = self.raw(name)
+        return c if c.get("limit") and c.get("used", 0) >= c["limit"] \
+            else None
 
     def setCutter(self, name):
         self.cutterName = name
@@ -242,7 +277,10 @@ class Library:
         em = self.engine.tools["EndMill"]
         em.values.clear()
         rows = list(self.cutters)
-        if current not in rows:
+        at = next((i for i, c in enumerate(rows)
+                   if c["name"] == current["name"]), None)
+        if at is None:
+            at = len(rows)
             rows.append(current)
         for i, c in enumerate(rows):
             for k, v in (("number", i + 1), ("name", c["name"]),
@@ -251,7 +289,7 @@ class Library:
                          ("length", max(20.0, 8 * c["diameter"]))):
                 em.values[f"{k}.{i}"] = v
         em.n = len(rows)
-        em.current = rows.index(current)
+        em.current = at
         em.update()
         CNC.vars["diameter"] = current["diameter"]
 

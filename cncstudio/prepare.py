@@ -2,7 +2,7 @@
 """Prepare: tools, program, printed circuit."""
 import os
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
@@ -12,7 +12,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
 import Utils
 from CNC import CNC
 
-from . import art, catalog, touch
+from . import art, catalog, fit, materials, messages, theme, touch
 from .circuit import CircuitTab
 from .dialogs import Cutters, cutterBox
 from .i18n import N, T
@@ -50,6 +50,10 @@ class ToolForm(Panel):
         self.form.setSpacing(8)
         self.form.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
         self.add(self.box)
+        self.scheme = art.Scheme()
+        self.lay.insertWidget(self.lay.indexOf(self.sel), self.scheme)
+        self.large = self.add(label())
+        self.checked = None
         self.preview = button(T("Aperçu", "Preview"), self.run, primary=True)
         self.keep = button(T("Garder", "Keep"), self.accept, primary=True)
         self.drop = button(T("Annuler l'aperçu", "Discard"), self.cancel)
@@ -79,6 +83,7 @@ class ToolForm(Panel):
             w = self.field(n, t, default)
             if w is None:
                 continue
+            self.follow(w, n)
             if len(var) > 4 and var[4]:
                 w.setToolTip(str(var[4]))
             if isinstance(w, QCheckBox):
@@ -87,7 +92,71 @@ class ToolForm(Panel):
             else:
                 self.form.addRow(text, w)
         self.box.setVisible(self.form.rowCount() > 0)
+        self.scheme.set_(tool)
         self.refresh()
+
+    def follow(self, w, n):
+        """The field being filled lights up in the drawing"""
+        for x in (w, *w.findChildren(QWidget)):
+            x.setProperty("variable", n)
+            x.installEventFilter(self)
+
+    def eventFilter(self, w, ev):
+        if ev.type() == QEvent.Type.FocusIn and w.property("variable"):
+            self.scheme.light(w.property("variable"))
+        return super().eventFilter(w, ev)
+
+    # tools that follow a closed shape: does the cutter go everywhere?
+    def side(self):
+        t = self.tool
+        if t.name == "Pocket":
+            return fit.INSIDE, False
+        if t.name == "Profile":
+            return (fit.INSIDE if t["pocket"] else t["direction"]
+                    or fit.INSIDE), False
+        if t.name == "Offset":
+            return t["ProfileDir"] or fit.INSIDE, True
+        return None
+
+    def checkSize(self):
+        e, view = self.engine, getattr(self.window(), "view", None)
+        if view is None or e.previewCount is not None:
+            return  # the shapes are hidden: what was found stays
+        how = self.side() if self.tool else None
+        text, bad = "", []
+        if how and e.editor.blocks:
+            c = e.library.cutter()
+            key = self.tool["endmill"]
+            if key not in ("", None):
+                name = e.tools["EndMill"].get(key, "name")
+                c = e.library.cutter(name) if name else c
+            d = c["diameter"]
+            now = (e.path.seg.tobytes() if len(e.path.seg) < 50000 else
+                   id(e.path.seg)), tuple(e.editor.blocks), how, d
+            if now == self.checked:
+                return
+            self.checked = now
+            outlines = fit.shapes(e, e.editor.blocks)
+            if len(outlines) > 300:
+                outlines = []
+            bad = fit.zones(outlines, d, *how)
+            if bad:
+                other = fit.better(e.library, outlines, d, *how)
+                text = T(f"« {c['name']} » n'entre pas dans {len(bad)} "
+                         "endroit(s), en rouge sur la vue. ",
+                         f"“{c['name']}” does not go in {len(bad)} place(s), "
+                         "red in the view. ") + (T(
+                    f"« {other['name']} » passerait partout.",
+                    f"“{other['name']}” would go everywhere.") if other
+                    else T("Aucune fraise de la bibliothèque n'y passe.",
+                           "No cutter of the library does."))
+        else:
+            self.checked = None
+        view.setZones("fit", bad)
+        self.large.setText(text)
+        self.large.setVisible(bool(text))
+        self.large.setStyleSheet(
+            f"color: {theme.colors['warn']}; font-weight: 700")
 
     def field(self, n, t, default):
         tool = self.tool
@@ -95,6 +164,8 @@ class ToolForm(Panel):
 
         def put(v):
             tool[n] = v
+            self.scheme.update()
+            self.checkSize()
         if t == "bool":
             w = QCheckBox()
             w.setChecked(str(value) not in ("0", "False", ""))
@@ -163,6 +234,7 @@ class ToolForm(Panel):
             else T("Sélectionnez des blocs dans l'onglet Programme.",
                    "Select blocks in the Program tab."))
         self.preview.setEnabled(not e.running and (n > 0 or not self.needs))
+        self.checkSize()
 
     def run(self):
         blocks = list(self.source) if self.engine.previewCount is not None \
@@ -186,6 +258,8 @@ class ToolForm(Panel):
         if self.engine.previewCount is not None:
             self.cancel()
         self.back()
+        self.tool = None
+        self.checkSize()
 
 
 class ToolsTab(QStackedWidget):
@@ -214,6 +288,14 @@ class ToolsTab(QStackedWidget):
         lib = self.engine.library
         self.box = cutterBox(self.engine, lib.cutterName, self.setCutter)
         self.values = label(soft=True)
+        self.material = QComboBox()
+        self.material.addItem(T("Non précisée", "Not given"), "")
+        for k, text in materials.names().items():
+            self.material.addItem(text, k)
+        self.material.currentIndexChanged.connect(
+            lambda _i: self.setMaterial(self.material.currentData()))
+        self.advice = label(soft=True)
+        self.propose = button("", self.suggest)
         self.stock = number(float(CNC.vars["thickness"]), 0.1, 300, 2, 0.5)
         self.safe = number(float(CNC.vars["safe"]), 0.1, 100, 1, 1)
         for w, key in ((self.stock, "thickness"), (self.safe, "safe")):
@@ -221,31 +303,96 @@ class ToolsTab(QStackedWidget):
                 CNC.vars[key] = v
                 Utils.setStr("Studio", key, str(v))
                 lib.apply()
+                if key == "thickness" and touch.main:
+                    touch.main.view.outdated()
             w.valueChanged.connect(put)
-        self.showCutter()
+        self.refill()
         return card(
             row(label(T("Fraise", "Cutter"), h=2), (self.box, 1),
                 button(T("Gérer", "Manage"), self.manage)),
-            self.values,
+            row(label(T("Matière", "Material"), wrap=False),
+                (self.material, 1)),
+            self.values, self.advice, row(self.propose, None),
             row((label(T("Épaisseur du brut", "Stock thickness")), 1),
                 self.stock),
             row((label(T("Hauteur de sécurité", "Safe height")), 1),
                 self.safe))
 
-    def setCutter(self, name):
-        self.engine.library.setCutter(name)
+    def refill(self):
+        lib = self.engine.library
+        if lib.material not in materials.ROWS:
+            lib.material = ""
+        self.box.refill(lib.cutterName)
+        self.material.blockSignals(True)
+        self.material.setCurrentIndex(max(0, self.material.findData(
+            lib.material)))
+        self.material.blockSignals(False)
         self.showCutter()
 
+    def changed(self):
+        self.showCutter()
+        self.engine.sig.state.emit()
+        if touch.main:
+            touch.main.view.outdated()
+            self.form.refresh()
+
+    def setCutter(self, name):
+        self.engine.library.setCutter(name)
+        self.changed()
+
+    def setMaterial(self, key):
+        self.engine.library.setMaterial(key)
+        self.changed()
+
+    def suggest(self):
+        """Starting values for the material, used once agreed"""
+        lib = self.engine.library
+        c, key = lib.raw(), lib.material
+        v = materials.suggest(c, key, lib.machine())
+        if messages.ask(self, T("Valeurs de départ", "Starting values"), N(T(
+                f"« {c['name']} » dans : {materials.names()[key]}\n\n"
+                f"Avance {v['feed']:g} mm/min\n"
+                f"Plongée {v['feedz']:g} mm/min\n"
+                f"Passe de {v['stepz']:g} mm\nBroche {v['rpm']} tr/min\n\n"
+                "Elles sont prudentes mais ne connaissent ni votre machine "
+                "ni la qualité de la fraise : essayez sur une chute.",
+                f"“{c['name']}” in: {materials.names()[key]}\n\n"
+                f"Feed {v['feed']:g} mm/min\nPlunge {v['feedz']:g} mm/min\n"
+                f"Pass of {v['stepz']:g} mm\nSpindle {v['rpm']} rpm\n\n"
+                "They are careful but know neither your machine nor the "
+                "quality of the cutter: try on a scrap."))
+                + ("\n\n" + materials.note(key) if materials.note(key)
+                   else ""),
+                T("Utiliser ces valeurs", "Use these values")):
+            lib.keepSpeeds(c, key, v)
+            self.changed()
+
     def showCutter(self):
-        c = self.engine.library.cutter()
+        lib = self.engine.library
+        c, raw, key = lib.cutter(), lib.raw(), lib.material
+        kept = key in raw.get("by", {})
+        self.advice.setText("" if not key else materials.note(key) if kept
+                            else T("Cette fraise n'est pas encore réglée "
+                                   "pour cette matière : ses valeurs "
+                                   "générales sont utilisées.",
+                                   "This cutter is not set for this material "
+                                   "yet: its general values are used."))
+        self.advice.setVisible(bool(self.advice.text()))
+        self.propose.setText(T("Revoir les valeurs proposées",
+                               "See the suggested values") if kept else
+                             T("Proposer des valeurs", "Suggest values"))
+        self.propose.setProperty("primary", not kept)
+        self.propose.style().polish(self.propose)
+        self.propose.parentWidget().setVisible(bool(key)) \
+            if self.propose.parentWidget() else None
         self.values.setText(N(
             f"{c['feed']:g} mm/min, " + T("passe", "pass")
             + f" {c['stepz']:g} mm, {c['rpm']:g} " + T("tr/min", "rpm")))
 
     def manage(self):
         Cutters(self.engine, self).exec()
-        self.box.refill(self.engine.library.cutterName)
-        self.showCutter()
+        self.refill()
+        self.changed()
         self.window().prepare.circuit.refill()
 
     def fill(self):

@@ -5,14 +5,14 @@ import math
 
 import numpy as np
 from OpenGL import GL
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
 from CNC import CNC
 
-from . import touch
+from . import solid, touch
 from .i18n import N, T
 from .theme import colors
 from .toolpath import CUT, RAPID, travel
@@ -42,6 +42,7 @@ class Overlay(QWidget):
 
 
 class View3D(QOpenGLWidget):
+    shown = Signal()  # the finished part is drawn, or left
     VIEWS = {"3d": (-45.0, 35.0), "top": (0.0, 90.0), "front": (0.0, 0.0),
              "right": (90.0, 0.0)}
 
@@ -66,6 +67,15 @@ class View3D(QOpenGLWidget):
         self.mark = None  # where an interrupted program starts again
         self.fingers = None  # middle and spread of two fingers
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
+        self.zones = {}  # name: polygons in red, at the surface
+        self.finished = False  # the finished part in place of the paths
+        self.stock = None    # what is drawn, None while it is computed
+        self.fresh = self.framed = False
+        self.work, self.old = None, []
+        self.part = 0.0
+        self.later = QTimer(self)
+        self.later.setSingleShot(True)
+        self.later.timeout.connect(self.compute)
         self.over = Overlay(self)
         engine.sig.program.connect(self.reload)
         engine.sig.state.connect(self.moved)
@@ -73,6 +83,8 @@ class View3D(QOpenGLWidget):
         engine.sig.probe.connect(self.update)
         engine.sig.progress.connect(lambda *_a: self.recolor())
         engine.sig.running.connect(lambda _r: self.recolor())
+        engine.sig.program.connect(self.outdated)
+        engine.sig.running.connect(self.ran)
 
     # --- data --------------------------------------------------------------
     def reload(self):
@@ -80,6 +92,142 @@ class View3D(QOpenGLWidget):
         self.update()
 
     recolor = reload
+
+    def setZones(self, name, polygons):
+        if polygons or self.zones.get(name):
+            self.zones[name] = list(polygons)
+            self.over.update()
+
+    # --- finished part -----------------------------------------------------
+    def setFinished(self, on):
+        self.finished, self.framed = on, False
+        self.stop()
+        self.stock = None
+        if on:
+            self.compute()
+        self.shown.emit()
+        self.update()
+
+    def outdated(self):
+        """The program, the cutter or the stock changed"""
+        if self.finished:
+            self.stop()
+            self.stock = None
+            self.later.start(250)
+            self.over.update()
+
+    def ran(self, running):
+        """Its computation leaves the machine alone"""
+        if running:
+            self.stop()
+        elif self.finished and self.stock is None:
+            self.later.start(250)
+
+    def stop(self):
+        self.later.stop()
+        if self.work:
+            self.work.requestInterruption()
+            self.work.made.disconnect()
+            self.work.told.disconnect()
+            self.old.append(self.work)  # kept until its thread ends
+            self.work = None
+        self.old = [w for w in self.old if not w.isFinished()]
+
+    def end(self):
+        self.stop()
+        for w in self.old:
+            w.wait(5000)
+
+    def cutter(self):
+        """The one the program is made for"""
+        e = self.engine
+        return e.library.raw(e.inUse())
+
+    def thickness(self):
+        circuit = self.engine.passCutter
+        if circuit:
+            import Utils
+            return Utils.getFloat("Studio", "pcbboard", 1.6)
+        return max(float(CNC.vars["thickness"]), .05)
+
+    def compute(self):
+        self.stop()
+        # never beside a program being sent to the machine
+        if not self.finished or self.engine.running:
+            return
+        self.part = 0.0
+        self.work = solid.Work(
+            self.engine.path, self.cutter(), self.thickness(),
+            solid.COPPER if self.engine.passCutter else solid.WOOD)
+        self.work.made.connect(self.gotStock)
+        self.work.told.connect(self.toldPart)
+        self.work.start(self.work.Priority.LowPriority)
+
+    def toldPart(self, part):
+        self.part = part
+        self.over.update()
+
+    def gotStock(self, stock):
+        first = self.stock is None and not self.framed
+        self.stock, self.fresh = stock, True
+        if first:
+            self.framed = True
+            self.fit()
+        self.shown.emit()
+        self.update()
+
+    def _solid(self):
+        s = self.stock
+        if s is None or s.index is None:
+            return
+        if self.fresh:
+            self.fresh = False
+            self._upload("solid", s.vertices)
+            if "faces" not in self.vbo:
+                self.vbo["faces"] = [GL.glGenBuffers(1), 0]
+            GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.vbo["faces"][0])
+            GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, s.index.nbytes,
+                            s.index, GL.GL_STATIC_DRAW)
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.vbo["solid"][0])
+        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.vbo["faces"][0])
+        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, False, 28, None)
+        GL.glVertexAttribPointer(1, 4, GL.GL_FLOAT, False, 28,
+                                 ctypes.c_void_p(12))
+        GL.glDrawElements(GL.GL_TRIANGLES, len(s.index), GL.GL_UNSIGNED_INT,
+                          None)
+        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, 0)
+        GL.glDisable(GL.GL_DEPTH_TEST)
+
+    def legend(self):
+        """What the finished part shows, and what is wrong with it"""
+        if not self.finished:
+            return []
+        if self.engine.running and self.stock is None:
+            return [T("Pièce finie : calcul après l'usinage",
+                      "Finished part: computed after the machining")]
+        if self.stock is None:
+            return [T(f"Calcul de la pièce… {self.part:.0%}".replace(
+                "%", " %"), f"Computing the part… {self.part:.0%}")]
+        if self.stock.index is None:
+            return [T("Rien n'est usiné sous la surface (Z négatif)",
+                      "Nothing is cut below the surface (negative Z)")]
+        what = N(T(f"avec « {self.cutter()['name']} », brut de "
+                   f"{self.thickness():g} mm",
+                   f"with “{self.cutter()['name']}”, stock of "
+                   f"{self.thickness():g} mm"))
+        out = [T("Pièce finie ", "Finished part ") + what + (
+            T(", ce passage seul", ", this pass alone")
+            if self.engine.passCutter else "")]
+        if len(self.engine.path.tools) > 1:
+            out.append(T("Programme à plusieurs outils : tout est montré "
+                         "avec cette fraise", "Several tools in the program: "
+                         "all is shown with this cutter"))
+        if self.stock.gouges:
+            out.append(T("En rouge : un déplacement rapide traverse la "
+                         "matière", "In red: a rapid move goes through the "
+                         "material"))
+        return out
 
     def located(self):
         if not len(self.engine.path.seg):
@@ -160,6 +308,9 @@ class View3D(QOpenGLWidget):
         if not box:
             a, b = self.area()
             box = np.array([*a, 0.0]), np.array([*b, 0.0])
+        if self.finished and self.stock and self.stock.vertices is not None:
+            v = self.stock.vertices[:, :3]
+            box = v.min(0).astype(float), v.max(0).astype(float)
         lo, hi = box
         self.center = (lo + hi) / 2
         corners = np.array([[x, y, z] for x in (lo[0], hi[0])
@@ -245,7 +396,7 @@ class View3D(QOpenGLWidget):
     # --- drawing -----------------------------------------------------------
     def initializeGL(self):
         self.vbo = {}
-        self.dirty = True
+        self.dirty = self.fresh = True
         prog = GL.glCreateProgram()
         for kind, src in ((GL.GL_VERTEX_SHADER, VERT),
                           (GL.GL_FRAGMENT_SHADER, FRAG)):
@@ -371,7 +522,10 @@ class View3D(QOpenGLWidget):
         self._grid()
         self._draw("grid", GL.GL_LINES, 1.0 * ratio)
         self._map()
-        self._draw("path", GL.GL_LINES, 1.8 * ratio)
+        if self.finished and self.stock and self.stock.index is not None:
+            self._solid()
+        else:
+            self._draw("path", GL.GL_LINES, 1.8 * ratio)
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, 0)
@@ -381,6 +535,15 @@ class View3D(QOpenGLWidget):
     def paintOver(self, widget):
         p = QPainter(widget)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for polygons in self.zones.values():
+            p.setPen(QPen(QColor(colors["bad"]), 2))
+            fill = QColor(colors["bad"])
+            fill.setAlphaF(.45)
+            p.setBrush(fill)
+            for g in polygons:
+                p.drawPolygon(QPolygonF([
+                    self.project((x, y, 0))
+                    for x, y in list(g.exterior.coords)[:400]]))
         # tool, constant size on screen
         w = CNC.vars
         at = self.project((w["wx"], w["wy"], w["wz"]))
@@ -419,7 +582,7 @@ class View3D(QOpenGLWidget):
                 p.setPen(QColor(colors["soft"]))
                 p.drawText(q + QPointF(3, 4), name)
         p.setPen(QColor(colors["soft"]))
-        text = []
+        text = self.legend()
         if not len(self.engine.path.seg):
             text.append(T("Ouvrez un fichier avec le menu",
                           "Open a file from the menu") if touch.on() else

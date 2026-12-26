@@ -171,6 +171,15 @@ def run(engine, at=None):
                         "The machine differs from the profile"),
                 ", ".join(diff))
 
+    worn = engine.library.worn(engine.inUse())
+    if worn:
+        hours = worn["used"] / 3600
+        add(WARN, T(f"Fraise à vérifier : {worn['name']}",
+                    f"Cutter to check: {worn['name']}"),
+            T(f"{hours:.1f} h d'usinage. Changez-la si elle est usée, puis "
+              "remettez son compteur à zéro dans la bibliothèque de fraises.",
+              f"{hours:.1f} h of machining. Change it if it is worn, then "
+              "reset its counter in the cutter library."))
     # --- feed, spindle, depth
     if not p.feedFirst:
         add(BLOCK, T("Aucune vitesse d'avance avant la première coupe",

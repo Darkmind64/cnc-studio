@@ -22,6 +22,19 @@ def extras(w):
     from . import art
     for name in art.ART:
         assert not art.picture(name).grab().toImage().allGray(), name
+    from . import fit, solid
+    e = w.engine
+    got = solid.machine(e.path.seg, e.path.kind, e.library.cutter(), 5.0)
+    assert got and got[0].min() < 0
+    fit.zones(fit.shapes(e, range(len(e.gcode.blocks))), 1.0)
+    w.view.setFinished(True)
+    end = time.time() + 30
+    while w.view.stock is None and time.time() < end:
+        w.app.processEvents()
+        time.sleep(.01)
+    assert w.view.stock.index is not None
+    w.view.grab()
+    w.view.setFinished(False)
     assert qr("http://192.168.1.20:8765/0123456789/").width() > 150
     w.phone.set_(True)
     got = []

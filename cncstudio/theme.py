@@ -144,6 +144,7 @@ QPushButton[primary="true"]:disabled { background: %(raised)s;
 QPushButton[flat="true"] { background: transparent; border-color: transparent;
   padding: 6px 8px; }
 QPushButton[flat="true"]:hover { background: %(hover)s; }
+QPushButton[flat="true"]:checked { background: %(accent)s; }
 QPushButton#go, QPushButton#pause, QPushButton#stop { font-size: 15px;
   font-weight: 700; min-height: 32px; padding: 6px 20px; }
 QPushButton#go { background: %(go)s; border-color: %(go)s; color: white; }
