@@ -57,6 +57,10 @@ def execute_line(line):
             elif a in words:
                 g92[i] = at[i] - base[i] - words[a]
         return "ok"
+    if line.startswith("$") and line[1:].split("=")[0].isdigit():
+        key, value = line[1:].split("=")
+        SIM.settings[int(key)] = float(value)
+        return "ok"
     if line == "$I":
         say("[VER:1.1h.20190830:]")
         say("[OPT:V" + ("Z" if SIM.positive else "") + ",15,128]")
@@ -151,6 +155,8 @@ class Simulator:
                 ('say(f"[{name}:0.000,0.000,0.000]")',
                  'say(f"[{name}:{fmt(g92 if name == \'G92\' else [0] * 3)},'
                  '0.000]")'),
+                ("{modes['s']:.0f}\"", "{modes['s'] * (modes['spindle'] != "
+                 "5):.0f}\""),
                 ("        planner.clear()\n        current = None\n"
                  "        critical = False\n",
                  "        planner.clear()\n        g92[:] = [0.0] * 3\n"

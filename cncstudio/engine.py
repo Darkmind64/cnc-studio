@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The Sender of bCNC driven by Qt, with what the CAM tools expect of the
 application (gcode, editor, tools, refresh...)."""
-import re
+import math
 import os
+import re
 import time
 from collections import deque
 from queue import Empty
@@ -15,7 +16,7 @@ from CNC import CNC, WCS
 from Sender import Sender, NOT_CONNECTED
 from ToolsPage import Tools
 
-from . import catalog
+from . import catalog, library
 from .i18n import T
 from .library import Library
 from .simulator import Simulator
@@ -95,9 +96,19 @@ class Engine(Sender):
         self.sig = Signals()
         self.editor = Selection(self)
         self.tools = Tools(self.gcode)
+        for name in catalog.SHAPES:
+            self.tools[name].variables.append(
+                ("depth", "mm", 0, T("Profondeur (0 : en surface)",
+                                     "Depth (0: on the surface)"),
+                 T("Atteinte en plusieurs passes, selon la fraise choisie",
+                   "Reached in several passes, from the chosen cutter")))
         self.tools.loadConfig()
         self.path = Toolpath()
         self.zeroed = set()  # axes given a zero since the connection
+        self.waiting = None  # zero asked during a move: [axes, reports]
+        self.manual = False  # spindle started by hand
+        self._turned = False  # and seen turning since
+        self._ticking = False
         self.previewCount = None
         self._wasRunning = self._wasFree = False
         self._t0 = 0.0
@@ -223,6 +234,8 @@ class Engine(Sender):
             for b in self.gcode.blocks:
                 if id(b) not in old and b.name() not in ("Header", "Footer"):
                     self.complete(b)
+                    if tool.name in catalog.SHAPES:
+                        self.deepen(b, abs(float(tool["depth"] or 0)))
         except Exception as e:
             Utils.addException()
             self.sig.failed.emit(T("L'outil a échoué", "The tool failed"),
@@ -247,6 +260,31 @@ class Engine(Sender):
         if move is not None and "z" not in code[move]:
             block.insert(move, CNC.zsafe())
 
+    @staticmethod
+    def deepen(block, depth):
+        """Repeats the path of a simple shape down to the depth"""
+        step = abs(float(CNC.vars["stepz"])) or depth
+        if depth < 1e-4 or "(entered)" not in block:
+            return
+        first, last = block.index("(entered)"), block.index("(exiting)")
+        path = [str(s) for s in block[first + 1:last]]
+        start = next(str(s) for s in block[:first]
+                     if re.search("x", str(s), re.I))
+
+        def at(line):
+            return [float(re.search(a + r"\s*([-+]?[\d.]+)", line, re.I)[1])
+                    for a in "xy"]
+        closed = max(abs(a - b) for a, b in zip(at(start), at(path[-1]))) \
+            < 1e-3
+        down = CNC.fmt("f", CNC.vars["cutfeedz"])
+        n = max(1, math.ceil(depth / step - 1e-6))
+        out = []
+        for i in range(1, n + 1):
+            if i > 1 and not closed:
+                out += [CNC.zsafe(), start]
+            out += [f"{CNC.gline(z=-depth * i / n)} {down}", *path]
+        block[first + 1:last] = out
+
     def keepPreview(self):
         self.previewCount = None
         self.sig.program.emit()
@@ -267,7 +305,8 @@ class Engine(Sender):
     def free(self):
         """Connected, and nothing runs or ends"""
         return (self.connected() and not self.running and not self._purge
-                and not self.programs and not self.cleanAfter)
+                and not self.programs and not self.cleanAfter
+                and self.inbox.empty())
 
     def hwState(self):
         return (CNC.vars.get("state") or "").split(":")[0]
@@ -299,6 +338,7 @@ class Engine(Sender):
             self.simulator.close()
             self.simulator = None
         self.zeroed.clear()
+        self.waiting, self.manual = None, False
         self.zCutter = None
         self.homed, self.spaces, self._homing = False, {}, None
         self.sig.state.emit()
@@ -415,7 +455,25 @@ class Engine(Sender):
         CNC.vars["G92"] = [0.0, 0.0, 0.0]
         return ["G92.1", f"G21G10L2P{p}X{x:.4f}Y{y:.4f}Z{z - tlo:.4f}"]
 
+    def ready(self):
+        return self.free() and self.hwState() == "Idle"
+
+    def still(self):
+        """Ready, with nothing on its way"""
+        return self.ready() and not self.sline \
+            and self.queue.empty()
+
     def setZero(self, axes):
+        """During a move, the zero is set where it ends"""
+        if not self.still():
+            if self.canWait():
+                old = self.waiting[0] if self.waiting else ""
+                self.waiting = ["".join(a for a in "xyz"
+                                        if a in old + axes), None]
+                self.sig.message.emit(T("Zéro réglé dès l'arrêt",
+                                        "Zero set once stopped"))
+                self.sig.zero.emit()
+            return
         for line in self.foldG92():
             self.sendGCode(line)
         z = self.relief(CNC.vars["wx"], CNC.vars["wy"])
@@ -428,6 +486,59 @@ class Engine(Sender):
         if set(axes) & {"x", "y"} and self.mapDone():
             self.mapMoved = True
         self.sig.zero.emit()
+
+    def canWait(self):
+        return self.connected() and not self.running \
+            and self.hwState() in ("Idle", "Jog", "Run")
+
+    def dropZero(self):
+        if self.waiting:
+            self.waiting = None
+            self.sig.message.emit(T("Zéro annulé", "Zero cancelled"))
+            self.sig.zero.emit()
+
+    def _checkWaiting(self):
+        if not self.canWait():
+            self.dropZero()
+        elif not self.still():
+            self.waiting[1] = None
+        elif self.waiting[1] is None:  # wait for the final position
+            self.waiting[1] = self._reports + 2
+        elif self._reports >= self.waiting[1]:
+            axes, self.waiting = self.waiting[0], None
+            self.setZero(axes)
+
+    # --- spindle by hand
+    def spinning(self):
+        return self.connected() and (
+            self.manual or float(CNC.vars.get("curspindle") or 0) > 0)
+
+    def spindle(self, rpm):
+        """0 stops it, whatever the machine does outside a program"""
+        if not self.connected() or self.running or rpm and not self.ready():
+            return
+        self.manual, self._turned = rpm > 0, False
+        self.sendGCode(f"M3S{rpm:.0f}" if rpm else "M5")
+        self.sig.state.emit()
+
+    # --- soft limits of GRBL
+    def softLimits(self):
+        """On, off, or None if this machine can't have them"""
+        if not self.connected() or library.grbl("20") is None \
+                or not library.grbl("22"):
+            return None
+        return bool(library.grbl("20"))
+
+    def setSoftLimits(self, on):
+        if self.ready() and self.softLimits() is not None:
+            self.sendGCode(f"$20={int(on)}")
+            self.sendGCode("$$")
+
+    def safeZ(self):
+        """The safe height, or the top of the travel if it is lower"""
+        t = self.table()
+        safe = float(CNC.vars["safe"])
+        return min(safe, t[1][2] - 0.02) if t else safe
 
     def mapDone(self):
         p = self.gcode.probe
@@ -458,7 +569,8 @@ class Engine(Sender):
             return f"{units}G10L2P{p}Z{z - thickness - above - tlo - g92:.4f}"
         self.job = "probe"
         fold = self.foldG92()
-        self.submit([*fold, *(["%wait"] if fold else []), f"{units}G91", f"G38.2Z-{distance:g}F{feed:g}", "%wait",
+        self.submit([*fold, *(["%wait"] if fold else []), f"{units}G91",
+                     f"G38.2Z-{distance:g}F{feed:g}", "%wait",
                      setOffset, "%wait", f"G91G0Z{retract:g}", "G90",
                      "%wait"], job=True)
 
@@ -467,6 +579,7 @@ class Engine(Sender):
             self.resume()
             return
         self.job = "program"
+        self.manual = False
         self.aborted = False
         self.total = sum(len(b) for b in self.gcode.blocks if b.enable)
         self.submit(self.gcode.compile(), sandbox=True,
@@ -481,6 +594,8 @@ class Engine(Sender):
 
     def stopRun(self, event=None):
         self.aborted = True
+        self.manual = False
+        self.dropZero()
         super().stopRun(event)
 
     def checkLines(self):
@@ -501,6 +616,13 @@ class Engine(Sender):
              Sender.MSG_ERROR: "error", Sender.MSG_RUNEND: "end"}
 
     def tick(self):
+        self._ticking = True
+        try:
+            self._tick()
+        finally:
+            self._ticking = False
+
+    def _tick(self):
         now = time.time()
         while time.time() - now < 0.03:
             try:
@@ -519,6 +641,17 @@ class Engine(Sender):
             Utils.addException()
         if self._homing:
             self._checkHoming(now)
+        if self.waiting:
+            self._checkWaiting()
+        if self.manual:
+            # The reports tell when something else stopped it. GRBL built
+            # without a variable speed always reports 0: then it is not seen
+            turns = float(CNC.vars.get("curspindle") or 0) > 0
+            if self.hwState() in ("Alarm", "ALARM") \
+                    or self._turned and not turns:
+                self.manual = False
+                self.sig.state.emit()
+            self._turned = self._turned or turns
         if self._posUpdate:
             self._posUpdate = False
             self._pause = "Hold" in CNC.vars["state"] or self._toolChange

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractScrollArea, QAbstractSpinBox,
                                QApplication, QComboBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QLabel,
                                QLineEdit, QListWidget, QListWidgetItem,
-                               QMessageBox, QPlainTextEdit, QScrollArea,
+                               QPlainTextEdit, QScrollArea,
                                QScroller, QScrollerProperties,
                                QStyledItemDelegate, QVBoxLayout, QWidget)
 
@@ -21,7 +21,8 @@ from . import theme
 from .i18n import N, T
 from .widgets import Dialog, button, expand, label, row
 
-window = None  # the main window while the touch interface is on
+main = None  # the main window
+window = None  # the same while the touch interface is on
 
 
 def on():
@@ -32,15 +33,22 @@ def on():
 def stopButton():
     """A window over the main one must not hide the way to stop"""
     b = button("STOP", name="stop")
-    b.pressed.connect(window.stop)
-    b.setVisible(window.engine.connected())
+    if main:
+        b.pressed.connect(main.stop)
+    if not main or not main.engine.connected():
+        b.hide()
     return b
 
 
 def wrap(dialog, full=True):
     """Makes a window fill the screen: title and STOP above, buttons of the
     last row always visible, the rest scrolls"""
-    if not on() or getattr(dialog, "wrapped", False):
+    if getattr(dialog, "wrapped", False):
+        return
+    if not on():
+        if main and main.engine.connected():
+            dialog.wrapped = True
+            dialog.layout().insertWidget(0, row(None, stopButton()))
         return
     dialog.wrapped = True
     dialog.setWindowFlag(Qt.WindowType.FramelessWindowHint)
@@ -412,11 +420,12 @@ class Files(Dialog):
         if self.mode == "save":
             if not os.path.splitext(self.name.text())[1]:
                 self.name.setText(self.name.text().strip() + ".ngc")
-            if os.path.exists(self.result_()) and QMessageBox.question(
+            from .messages import ask
+            if os.path.exists(self.result_()) and not ask(
                     self, self.windowTitle(), T(
                         "Ce fichier existe déjà. Le remplacer ?",
-                        "This file exists. Replace it?")) \
-                    != QMessageBox.StandardButton.Yes:
+                        "This file exists. Replace it?"),
+                    T("Remplacer", "Replace")):
                 return
         self.accept()
 

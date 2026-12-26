@@ -69,6 +69,8 @@ TOOLS = {
 NEEDS_CV = {"Adaptive"}
 
 
+# Closed or open paths that take a depth
+SHAPES = "SimpleLine", "SimpleRectangle", "SimpleArc"
 # An empty value here crashes the tool or never ends
 REQUIRED = {"SimpleDrill": ("depth", "peck", "drillFeed")}
 

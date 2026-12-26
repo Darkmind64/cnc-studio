@@ -6,14 +6,14 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QFontDatabase, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
                                QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLineEdit,
-                               QMainWindow, QMessageBox, QPlainTextEdit,
+                               QMainWindow, QPlainTextEdit,
                                QPushButton, QSizePolicy, QSplitter, QStackedWidget,
                                QVBoxLayout, QWidget)
 
 import Utils
 from CNC import CNC
 
-from . import APP, __version__, preflight, theme, touch
+from . import APP, __version__, awake, messages, preflight, theme, touch
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
@@ -216,6 +216,12 @@ class Settings(Dialog):
         form.addRow(T("Machine", "Machine"), row(
             (self.machine, 1), button(T("Bibliothèque", "Library"),
                                       self.choose)))
+        self.limits = label()
+        self.bLimits = button("", self.setLimits)
+        self.rLimits = row((self.limits, 1), self.bLimits)
+        form.addRow(T("Limites logicielles", "Soft limits"), self.rLimits)
+        self.showLimits()
+        window.engine.sig.state.connect(self.showLimits)
         lay.addLayout(form)
         lay.addWidget(label(T(
             f"{APP} {__version__}, fondé sur bCNC {Utils.__version__} de "
@@ -243,6 +249,47 @@ class Settings(Dialog):
         Utils.setBool("Studio", "touchfull", self.full.isChecked())
         Utils.setBool("Studio", "update", self.update_.isChecked())
         self.window_.setTouch(self.ui.currentData())
+
+    # The only setting of the machine CNC Studio writes, when asked here
+    def showLimits(self):
+        e = self.window_.engine
+        on = e.softLimits()
+        self.limits.setText(
+            T("Machine non connectée", "Not connected") if not e.connected()
+            else T("Impossibles sans prise d'origine ($22=0)",
+                   "Need homing ($22=0)") if on is None
+            else T("Activées", "On") if on else T("Désactivées", "Off"))
+        self.bLimits.setText(T("Désactiver", "Switch off") if on
+                             else T("Activer", "Switch on"))
+        self.bLimits.setVisible(on is not None)
+        self.bLimits.setEnabled(e.ready())
+
+    def setLimits(self):
+        e = self.window_.engine
+        on = not e.softLimits()
+        if messages.ask(self, T("Limites logicielles", "Soft limits"), T(
+                "La machine refusera d'elle-même tout mouvement au-delà de sa "
+                "course, quel que soit le logiciel. Après un tel refus, elle "
+                "se met en alarme et il faut refaire l'origine.\n\nFaites "
+                "« Origine machine » après chaque allumage : sans elle, ces "
+                "limites sont mal placées.\n\nLe réglage $20=1 sera écrit "
+                "dans la machine.",
+                "The machine will refuse any move beyond its travel, whatever "
+                "the software. After that it goes into alarm and has to be "
+                "homed again.\n\nUse “Home” each time you switch it on: "
+                "without it the limits are misplaced.\n\nThe setting $20=1 "
+                "will be written to the machine.") if on else T(
+                "La machine ne contrôlera plus sa course. Le réglage $20=0 "
+                "sera écrit dans la machine.",
+                "The machine will no longer check its travel. The setting "
+                "$20=0 will be written to the machine."),
+                T("Activer", "Switch on") if on
+                else T("Désactiver", "Switch off")):
+            e.setSoftLimits(on)
+
+    def done(self, result):
+        self.window_.engine.sig.state.disconnect(self.showLimits)
+        super().done(result)
 
     def checkNow(self):
         self.save()
@@ -307,6 +354,7 @@ class Window(QMainWindow):
         super().__init__()
         self.app = app
         self.dark = Utils.getStr("Studio", "theme", "dark") != "light"
+        touch.main = self
         self.touch = self.compact = self.viewing = False
         self.leaving = False
         self.page = 0
@@ -384,7 +432,9 @@ class Window(QMainWindow):
         e.sig.program.connect(self.showProgram)
         e.sig.log.connect(self.onLog)
         e.sig.message.connect(self.message)
-        e.sig.failed.connect(self.failed)
+        # Queued: a window opened within the tick would stop the ticks, so the
+        # program being sent and the end of a STOP
+        e.sig.failed.connect(self.failed, Qt.ConnectionType.QueuedConnection)
         for key, slot in ((QKeySequence.StandardKey.Open, self.open),
                           (QKeySequence.StandardKey.Save, self.save),
                           (QKeySequence.StandardKey.Undo, e.undo),
@@ -692,15 +742,15 @@ class Window(QMainWindow):
         """False if the user wants to keep working on unsaved changes"""
         if not self.engine.gcode.isModified() or not self.engine.gcode.blocks:
             return True
-        r = QMessageBox.question(
+        r = messages.choose(
             self, APP, T("Enregistrer les modifications du programme ?",
                          "Save the changes of the program?"),
-            QMessageBox.StandardButton.Save
-            | QMessageBox.StandardButton.Discard
-            | QMessageBox.StandardButton.Cancel)
-        if r == QMessageBox.StandardButton.Save:
+            [("cancel", T("Annuler", "Cancel"), False),
+             ("discard", T("Ne pas enregistrer", "Don't save"), False),
+             ("save", T("Enregistrer", "Save"), True)])
+        if r == "save":
             return self.save()
-        return r == QMessageBox.StandardButton.Discard
+        return r == "discard"
 
     def open(self):
         if self.engine.running or not self.saved():
@@ -744,10 +794,10 @@ class Window(QMainWindow):
     def connect_(self):
         e = self.engine
         if e.connected():
-            if e.running and QMessageBox.question(self, APP, T(
+            if e.running and not messages.ask(self, APP, T(
                     "Un programme est en cours. L'arrêter et se déconnecter ?",
-                    "A program is running. Stop it and disconnect?")) \
-                    != QMessageBox.StandardButton.Yes:
+                    "A program is running. Stop it and disconnect?"),
+                    T("Arrêter", "Stop it")):
                 return
             e.close()
         else:
@@ -816,6 +866,7 @@ class Window(QMainWindow):
         self.bPause.setEnabled(ok and not paused
                                and (e.running or main in ("Run", "Jog")))
         self.bStop.setEnabled(ok)
+        awake.keep(ok and (e.running or e.spinning()))
         self.showBanner(ok, main)
 
     def showBanner(self, ok, main):
@@ -892,7 +943,7 @@ class Window(QMainWindow):
             text, Qt.TextElideMode.ElideRight, 420))
 
     def failed(self, title, text):
-        QMessageBox.warning(self, title, text)
+        messages.tell(self, title, text)
 
     # --- window ------------------------------------------------------------
     def dragEnterEvent(self, ev):
@@ -905,7 +956,7 @@ class Window(QMainWindow):
             self.openFile(f)
 
     def tell(self, text):
-        QMessageBox.information(self, APP, text)
+        messages.tell(self, APP, text)
 
     def leave(self):
         """Closes for an update: the program was saved or left just before"""
@@ -914,10 +965,10 @@ class Window(QMainWindow):
 
     def closeEvent(self, ev):
         e = self.engine
-        if e.running and QMessageBox.question(self, APP, T(
+        if e.running and not messages.ask(self, APP, T(
                 "Un programme est en cours. L'arrêter et quitter ?",
-                "A program is running. Stop it and quit?")) \
-                != QMessageBox.StandardButton.Yes:
+                "A program is running. Stop it and quit?"),
+                T("Arrêter et quitter", "Stop and quit")):
             ev.ignore()
             return
         if not self.leaving and not self.saved():
@@ -926,4 +977,5 @@ class Window(QMainWindow):
         self.setup.jog.halt()
         touch.set_(self, False)
         e.shutdown()
+        awake.keep(False)
         ev.accept()

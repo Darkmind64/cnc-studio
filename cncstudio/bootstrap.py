@@ -50,11 +50,24 @@ class _Shell(types.ModuleType):
 
 
 def _messagebox():
+    from PySide6.QtCore import QTimer
     from PySide6.QtWidgets import QApplication, QMessageBox as B
     m = types.ModuleType("tkinter.messagebox")
 
     def box(icon, buttons, result):
         def show(title=None, message=None, **_kw):
+            from . import messages, touch
+            from .i18n import T
+            title, message = str(title or ""), str(message or "")
+            if touch.main and buttons == S.Ok:
+                # Later: a window within the tick would stop the ticks
+                QTimer.singleShot(0, lambda: messages.tell(
+                    None, title, message))
+                return "ok"
+            if touch.main and buttons == S.Yes | S.No:
+                yes = messages.ask(None, title, message, T("Oui", "Yes"),
+                                   T("Non", "No"))
+                return result(S.Yes if yes else S.No)
             b = B(icon, str(title or ""), str(message or ""), buttons,
                   QApplication.activeWindow())
             return result(B.StandardButton(b.exec()))

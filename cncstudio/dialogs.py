@@ -2,12 +2,13 @@
 """Windows of the libraries: machines and cutters."""
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QHBoxLayout, QLineEdit, QListWidget,
-                               QListWidgetItem, QMessageBox, QSpinBox,
+                               QListWidgetItem, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from PySide6.QtCore import Qt
 
 from . import library
+from . import messages
 from .i18n import N, T
 from .library import grbl
 from .widgets import Dialog, button, label, number, row
@@ -169,7 +170,7 @@ class Machines(Dialog):
 
     def read(self):
         if not self.engine.connected() or grbl("130") is None:
-            QMessageBox.information(self, self.windowTitle(), T(
+            messages.tell(self, self.windowTitle(), T(
                 "Connectez d'abord une machine GRBL.",
                 "Connect a GRBL machine first."))
             return
@@ -198,10 +199,9 @@ class Machines(Dialog):
 
     def delete(self):
         m = self.current()
-        if m and QMessageBox.question(self, self.windowTitle(), T(
+        if m and messages.ask(self, self.windowTitle(), T(
                 f"Supprimer « {fullName(m)} » ?",
-                f"Delete “{fullName(m)}”?")) \
-                == QMessageBox.StandardButton.Yes:
+                f"Delete “{fullName(m)}”?"), T("Supprimer", "Delete")):
             self.lib.removeMachine(m["id"])
             self.fill()
 

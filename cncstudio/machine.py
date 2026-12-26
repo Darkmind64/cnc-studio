@@ -12,9 +12,16 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
 import Utils
 from CNC import CNC, WCS
 
-from . import theme
+from . import messages, theme
 from .i18n import N, T
 from .widgets import Duo, Panel, button, card, expand, label, number, row, rule
+
+
+def mark(e, axes):
+    """… while the zero waits for the end of a move, ✓ once set"""
+    if e.waiting and set(axes) <= set(e.waiting[0]):
+        return " …"
+    return " ✓" if set(axes) <= e.zeroed else ""
 
 
 class Positions(QWidget):
@@ -62,10 +69,8 @@ class Positions(QWidget):
             self.mach[a].setText(T("machine ", "machine ")
                                  + f"{CNC.vars['m' + a]:.3f}" if ok else "")
         for a, z in zip("xyz", self.zero):
-            z.setText(T("Zéro", "Zero")
-                      + (" ✓" if a in self.engine.zeroed else ""))
-            z.setEnabled(self.engine.free()
-                         and self.engine.hwState() == "Idle")
+            z.setText(T("Zéro", "Zero") + mark(self.engine, a))
+            z.setEnabled(self.engine.canWait())
 
 
 class Jog(QWidget):
@@ -178,8 +183,9 @@ class Jog(QWidget):
                                    and e.queue.empty()
                                    and time.time() - self.sent > 0.5):
             self.target = [CNC.vars["m" + a] for a in "xyz"]
+        edge = 0.02 if e.softLimits() else 0  # GRBL refuses the exact end
         for k, a in enumerate("xyz"):
-            low, high = e.spaces[a]
+            low, high = e.spaces[a][0] + edge, e.spaces[a][1] - edge
             room = (high - self.target[k] if d[k] > 0
                     else self.target[k] - low if d[k] < 0 else dist)
             dist = min(dist, max(room, 0.0))
@@ -201,6 +207,7 @@ class Jog(QWidget):
     def press(self, d):
         if not self.allowed():
             return
+        self.engine.dropZero()  # it was meant for the end of the last move
         if self.step is not None:
             self.move(d, self.step)
             return
@@ -307,6 +314,7 @@ class Setup(QTabWidget):
         self.addTab(self.movePage(), T("Déplacer", "Move"))
         self.addTab(self.probePage(), T("Palper Z", "Probe Z"))
         self.addTab(self.mapPage(), T("Relief", "Relief"))
+        self.addTab(self.spindlePage(), T("Broche", "Spindle"))
         engine.sig.state.connect(self.update_)
         engine.sig.zero.connect(self.update_)
         engine.sig.running.connect(lambda _r: self.update_())
@@ -382,6 +390,37 @@ class Setup(QTabWidget):
         p.end()
         return p
 
+    def spindlePage(self):
+        p = Panel()
+        p.add(label(T("Broche à la main", "Spindle by hand"), h=1))
+        p.add(label(T("Hors programme. STOP l'arrête aussi.",
+                      "Without a program. STOP stops it too."), soft=True))
+        self.rpm = number(Utils.getFloat("Studio", "spindle", 5000), 100,
+                          60000, 0, 500, T(" tr/min", " rpm"))
+        self.rpm.valueChanged.connect(
+            lambda v: Utils.setStr("Studio", "spindle", str(v)))
+        self.turning = label(h=2)
+        self.spinOn = button(T("Lancer la broche", "Start the spindle"),
+                             self.startSpindle, primary=True)
+        self.spinOff = button(T("Arrêter la broche", "Stop the spindle"),
+                              lambda: self.engine.spindle(0))
+        p.add(Duo([row((label(T("Vitesse", "Speed")), 1), self.rpm),
+                   self.turning],
+                  [row((expand(self.spinOn), 1), (expand(self.spinOff), 1))]))
+        p.end()
+        return p
+
+    def startSpindle(self):
+        v = self.rpm.value()
+        if messages.ask(self.window(), T("Lancer la broche",
+                                         "Start the spindle"), T(
+                f"La broche va tourner à {v:.0f} tr/min. L'outil est serré, "
+                "le palpeur est retiré et rien ne touche l'outil ?",
+                f"The spindle will turn at {v:.0f} rpm. Is the tool tight, "
+                "the plate removed and nothing near the tool?"),
+                T("Lancer", "Start")):
+            self.engine.spindle(v)
+
     def fakeButton(self):
         def press(on):
             if self.engine.simulator:
@@ -445,8 +484,8 @@ class Setup(QTabWidget):
 
     def goZero(self):
         e = self.engine
-        if CNC.vars["wz"] < CNC.vars["safe"]:
-            e.sendGCode(f"G90G21G0Z{CNC.vars['safe']:g}")
+        if CNC.vars["wz"] < e.safeZ():
+            e.sendGCode(f"G90G21G0Z{e.safeZ():.3f}")
         e.sendGCode("G90G21G0X0Y0")
 
     def trace(self):
@@ -462,8 +501,8 @@ class Setup(QTabWidget):
             return
         self.engine.job = "trace"
         lines = ["G90G21"]
-        if CNC.vars["wz"] < CNC.vars["safe"]:
-            lines.append(f"G0Z{CNC.vars['safe']:g}")
+        if CNC.vars["wz"] < self.engine.safeZ():
+            lines.append(f"G0Z{self.engine.safeZ():.3f}")
         lines += [f"G0X{x:.3f}Y{y:.3f}" for x, y in (
             (x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
         self.engine.submit(lines, job=True)
@@ -496,13 +535,24 @@ class Setup(QTabWidget):
     def update_(self):
         ok = self.ready()
         contact = "P" in str(CNC.vars.get("pins", ""))
-        for b in (self.xy, self.goto, self.home, *self.zeros):
+        for b in (self.goto, self.home):
             b.setEnabled(ok)
-        done = self.engine.zeroed
+        e = self.engine
         for a, b in zip("xyz", self.zeros):
-            b.setText(f"{a.upper()} = 0" + (" ✓" if a in done else ""))
-        self.xy.setText(T("Zéro X et Y", "Zero X and Y")
-                        + (" ✓" if {"x", "y"} <= done else ""))
+            b.setEnabled(e.canWait())
+            b.setText(f"{a.upper()} = 0" + mark(e, a))
+        self.xy.setEnabled(e.canWait())
+        self.xy.setText(T("Zéro X et Y", "Zero X and Y") + mark(e, "xy"))
+        spinning = e.spinning()
+        m = e.library.machine()
+        self.rpm.setMaximum(m and m["rpm"] or 60000)
+        self.turning.setText(T("La broche tourne", "The spindle turns")
+                             if spinning else
+                             T("Broche à l'arrêt", "Spindle stopped"))
+        self.spinOn.setEnabled(ok)
+        self.spinOff.setEnabled(spinning and not e.running)
+        if spinning:  # no plate under a turning tool
+            ok = False
         alarm = self.engine.connected() and self.engine.hwState() in (
             "Alarm", "ALARM")
         self.home.setEnabled(ok or alarm)

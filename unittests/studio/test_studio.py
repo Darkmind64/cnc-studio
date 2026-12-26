@@ -20,10 +20,11 @@ from cncstudio.bootstrap import load  # noqa: E402
 
 Utils = load()
 from CNC import CNC  # noqa: E402
-from cncstudio import catalog, preflight, touch, updater  # noqa: E402
+from cncstudio import awake, catalog, messages, preflight, touch  # noqa: E402
+from cncstudio import updater  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
-from cncstudio.window import Window  # noqa: E402
+from cncstudio.window import Settings, Window  # noqa: E402
 
 SAMPLE = os.path.join(REPO, "unittests", "screenshot", "sample.gcode")
 
@@ -834,6 +835,155 @@ class Studio(unittest.TestCase):
         self.assertTrue(u.strip.isVisible())
         u.later()
         w.setTouch(False)
+
+    def test_a1_stop_in_every_message(self):
+        w, e = self.w, self.e
+        w.openFile(SAMPLE)
+        e.gcode.resetModified()
+        self.connect()
+        for on in (False, True):
+            Utils.setBool("Studio", "touchfull", False)
+            w.setTouch(on)
+            done = []
+            e.sig.finished.connect(done.append)
+            e.start()
+            self.assertTrue(wait(lambda: e._acked > 10))
+
+            def stop(d):
+                acked = e._acked  # the program goes on under the message
+                self.assertTrue(wait(lambda: e._acked > acked or done, 5))
+                b = next(b for b in d.findChildren(QPushButton)
+                         if b.objectName() == "stop")
+                self.assertTrue(b.isVisible())
+                b.click()
+                self.assertTrue(wait(lambda: not e.running, 10))
+            self.modal(lambda: messages.tell(w, "Test", "Message"), stop)
+            self.assertEqual(done, [False])
+            e.sig.finished.disconnect(done.append)
+            self.assertTrue(wait(lambda: e.free()))
+            if e.hwState() != "Idle":
+                e.unlock()
+            self.assertTrue(wait(lambda: idle(w)))
+        w.setTouch(False)
+        # the windows of the mouse interface too
+        d = self.modal(lambda: Settings(w).exec(), lambda d: None)
+        self.assertTrue(any(b.objectName() == "stop"
+                            for b in d.findChildren(QPushButton)))
+
+    def test_a2_enter_does_not_accept(self):
+        got = []
+
+        def enter(d):
+            QTest.keyClick(d, Qt.Key.Key_Return)
+        self.modal(lambda: got.append(messages.ask(
+            self.w, "Test", "?", "Go")), enter)
+        self.assertEqual(got, [False])
+
+    def test_a3_awake_while_it_works(self):
+        w, e = self.w, self.e
+        w.openFile(SAMPLE)
+        e.gcode.resetModified()
+        self.connect()
+        self.assertFalse(awake.state)
+        done = []
+        e.sig.finished.connect(done.append)
+        e.start()
+        self.assertTrue(wait(lambda: awake.state, 5))
+        self.assertTrue(wait(lambda: done, 60))
+        self.assertTrue(wait(lambda: not awake.state, 5))
+
+    def test_a4_spindle_by_hand(self):
+        w, e = self.w, self.e
+        self.connect()
+        self.assertTrue(wait(lambda: e.free() and idle(w)))
+        w.setup.update_()
+        self.assertTrue(w.setup.spinOn.isEnabled())
+        e.spindle(4000)
+        self.assertTrue(e.spinning())
+        self.assertTrue(wait(lambda: CNC.vars["curspindle"] == 4000))
+        w.setup.tested = True
+        w.setup.update_()
+        self.assertFalse(w.setup.probe.isEnabled())
+        self.assertTrue(e.spinning() and awake.state)
+        w.setup.spinOff.click()
+        self.assertTrue(wait(lambda: not e.spinning() and idle(w)))
+        e.spindle(4000)
+        self.assertTrue(wait(lambda: CNC.vars["curspindle"] == 4000))
+        w.stop()
+        self.assertTrue(wait(lambda: not e.spinning() and e.free()))
+        self.assertTrue(wait(lambda: not awake.state))
+        w.setup.tested = False
+        if e.hwState() != "Idle":
+            e.unlock()
+        self.assertTrue(wait(lambda: idle(w)))
+
+    def test_a5_soft_limits(self):
+        e = self.e
+        e.close()
+        self.sim.settings[20] = 0
+        self.connect()
+        self.assertIs(e.softLimits(), False)
+        self.assertTrue(wait(e.ready))
+        e.setSoftLimits(True)
+        self.assertTrue(wait(lambda: e.softLimits() is True))
+        self.assertEqual(self.sim.settings[20], 1)
+        self.assertTrue(wait(e.ready))
+        e.setSoftLimits(False)
+        self.assertTrue(wait(lambda: e.softLimits() is False))
+        e.close()
+        self.assertIsNone(e.softLimits())
+
+    def test_a6_zero_asked_during_a_move(self):
+        w, e = self.w, self.e
+        self.connect()
+        e.zeroed.clear()
+        for b in w.setup.zeros:
+            w.setup.update_()
+        x = CNC.vars["mx"]
+        e.sendGCode("G21G91G1X-30F300")
+        e.sendGCode("G90")
+        self.assertTrue(wait(lambda: e.hwState() == "Run", 5))
+        self.assertTrue(w.setup.zeros[0].isEnabled())
+        w.setup.zeros[0].click()
+        self.assertEqual(e.waiting[0], "x")
+        self.assertNotIn("x", e.zeroed)
+        self.assertTrue(w.setup.zeros[0].text().endswith("…"))
+        self.assertTrue(wait(lambda: "x" in e.zeroed, 10))
+        self.assertTrue(wait(lambda: idle(w) and CNC.vars["wx"] == 0))
+        self.assertAlmostEqual(CNC.vars["mx"], x - 30, 2)
+        # a new move cancels it
+        e.zeroed.clear()
+        e.sendGCode("G21G91G1X30F300")
+        e.sendGCode("G90")
+        self.assertTrue(wait(lambda: e.hwState() == "Run", 5))
+        e.setZero("x")
+        e.dropZero()
+        self.assertTrue(wait(lambda: idle(w)))
+        wait(lambda: False, 0.6)
+        self.assertNotIn("x", e.zeroed)
+
+    def test_a7_depth_of_the_shapes(self):
+        e = self.e
+        e.library.setMachine("cubiko")
+        step = CNC.vars["stepz"]
+        for name, closed in (("SimpleRectangle", True), ("SimpleArc", True),
+                             ("SimpleLine", False)):
+            tool = e.tools[name]
+            if name == "SimpleArc":
+                tool["radius"] = 5
+            tool["depth"] = 2.5 * step  # three passes, any sign
+            e.gcode.init()
+            e.previewTool(tool)
+            low, _high = e.path.cutBounds()
+            self.assertAlmostEqual(low[2], -2.5 * step, 4)
+            code = [str(s).lower() for b in e.gcode.blocks for s in b]
+            self.assertEqual(sum("g1 z-" in s for s in code), 3, code)
+            self.assertEqual(e.path.sinkingRapids, 0)
+            ups = sum(s.startswith("g0 z3") for s in code)
+            self.assertEqual(ups, 2 if closed else 4)
+            tool["depth"] = 0
+            e.cancelPreview()
+        self.assertEqual(self.failures, [])
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library
