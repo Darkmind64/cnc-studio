@@ -8,6 +8,7 @@ Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur d
 - 52 outils (contour, poche, perçage, texte, engrenage...) avec recherche et aperçu avant de garder le résultat.
 - Circuits imprimés depuis un dossier KiCad : un passage par fraise, avec relief de la plaque.
 - Interface tactile pour petits écrans (800 × 600, 1024 × 768), avec pavé numérique et clavier à l'écran. Bouton ou touche F11 pour passer de l'une à l'autre.
+- Mise à jour depuis le logiciel : il cherche une nouvelle version sur GitHub une fois par jour (désactivable dans les réglages) et l'installe en un clic.
 - Contrôle avant démarrage : course, zéro pièce, avance, broche, commandes inconnues.
 - Bibliothèques de machines (Genmitsu Cubiko, 3018-PRO...) et de fraises.
 - Machine simulée intégrée, pour essayer sans matériel.

@@ -17,8 +17,12 @@ def output():
 
 
 def main(argv=None):
-    output()
     argv = list(sys.argv if argv is None else argv)
+    if "--replace" in argv:
+        load()
+        from .updater import replaceMain
+        sys.exit(replaceMain(argv[argv.index("--replace") + 1:]))
+    output()
     from PySide6.QtCore import QTimer
     from PySide6.QtGui import QIcon
     from PySide6.QtWidgets import QApplication
@@ -38,6 +42,7 @@ def main(argv=None):
     if "--selftest" in argv:
         from .selftest import run
         sys.exit(run(app, w, argv[argv.index("--selftest") + 1:]))
+    w.updater.start()
     if w.engine.library.machine() is None:
         QTimer.singleShot(300, w.chooseMachine)
     if len(argv) > 1 and os.path.isfile(argv[1]):

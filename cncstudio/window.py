@@ -20,6 +20,7 @@ from .i18n import T
 from .machine import Machining, Positions, Readout, Setup
 from .prepare import Prepare
 from .view3d import View3D
+from .updater import Updater
 from .widgets import Dialog, Duo, button, expand, label, row
 
 
@@ -204,6 +205,12 @@ class Settings(Dialog):
         form.addRow("", self.full)
         form.addRow(T("Langue (au prochain lancement)",
                       "Language (next start)"), self.lang)
+        self.update_ = QCheckBox(T("Chercher les mises à jour chaque jour",
+                                   "Look for updates every day"))
+        self.update_.setChecked(Utils.getBool("Studio", "update", True))
+        form.addRow(T("Mises à jour", "Updates"), self.update_)
+        form.addRow("", row(button(T("Vérifier maintenant", "Check now"),
+                                   self.checkNow), None))
         m = window.engine.library.machine()
         self.machine = label(fullName(m) if m else T("Aucune", "None"))
         form.addRow(T("Machine", "Machine"), row(
@@ -234,7 +241,12 @@ class Settings(Dialog):
             Utils.setStr("Studio", "language", self.lang.currentData())
         self.accept()
         Utils.setBool("Studio", "touchfull", self.full.isChecked())
+        Utils.setBool("Studio", "update", self.update_.isChecked())
         self.window_.setTouch(self.ui.currentData())
+
+    def checkNow(self):
+        self.save()
+        self.window_.updater.check(True)
 
     def choose(self):
         e = self.window_.engine
@@ -270,6 +282,8 @@ class Menu(Dialog):
                  lambda: w.setDark(not w.dark), True),
                 ("gear", T("Réglages", "Settings"),
                  lambda: Settings(w).exec(), True),
+                ("download", T("Mise à jour", "Update"),
+                 lambda: w.updater.check(True), True),
                 ("mouse", T("Interface souris", "Mouse interface"),
                  w.toggleTouch, True),
                 ("minus", T("Réduire", "Minimize"), w.showMinimized, True),
@@ -294,6 +308,7 @@ class Window(QMainWindow):
         self.app = app
         self.dark = Utils.getStr("Studio", "theme", "dark") != "light"
         self.touch = self.compact = self.viewing = False
+        self.leaving = False
         self.page = 0
         self.before = None  # the mouse window: size, maximized
         theme.apply(app, self, self.dark)
@@ -320,6 +335,8 @@ class Window(QMainWindow):
         b.addWidget(self.bannerButton)
         self.banner.hide()
         lay.addWidget(self.banner)
+        self.updater = Updater(self)
+        lay.addWidget(self.updater.strip)
         self.view = View3D(e)
         self.left = left = QWidget()
         v = QVBoxLayout(left)
@@ -887,6 +904,14 @@ class Window(QMainWindow):
         if os.path.isfile(f) and self.saved():
             self.openFile(f)
 
+    def tell(self, text):
+        QMessageBox.information(self, APP, text)
+
+    def leave(self):
+        """Closes for an update: the program was saved or left just before"""
+        self.leaving = True
+        self.close()
+
     def closeEvent(self, ev):
         e = self.engine
         if e.running and QMessageBox.question(self, APP, T(
@@ -895,7 +920,7 @@ class Window(QMainWindow):
                 != QMessageBox.StandardButton.Yes:
             ev.ignore()
             return
-        if not self.saved():
+        if not self.leaving and not self.saved():
             ev.ignore()
             return
         self.setup.jog.halt()

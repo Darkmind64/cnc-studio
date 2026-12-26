@@ -65,3 +65,5 @@ Root: HKA; Subkey: "Software\Classes\.ngc\OpenWithProgids"; ValueType: string; V
 
 [Run]
 Filename: "{app}\{#App}.exe"; Description: "{cm:LaunchProgram,{#App}}"; Flags: nowait postinstall skipifsilent
+; After an update from the program (silent)
+Filename: "{app}\{#App}.exe"; Flags: nowait skipifnotsilent runasoriginaluser

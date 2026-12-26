@@ -115,7 +115,9 @@ class Pad(Dialog):
         self.text.setObjectName("entry")
         self.text.setProperty("pad", True)
         self.text.selectAll()
-        self.text.textChanged.connect(lambda _t: self.check())
+        self.fresh = True  # the first key replaces the value
+        self.text.textChanged.connect(self.changed)
+        self.text.cursorPositionChanged.connect(self.moved)
         self.text.returnPressed.connect(self.ok)
         lay.addWidget(self.text)
         self.hint = label("", soft=True)
@@ -138,6 +140,25 @@ class Pad(Dialog):
         self.keys.addWidget(b, r, c, 1, span)
         return b
 
+    def insert(self, text):
+        """Does not rely on the selection: a late focus change drops it and
+        5 typed over 10 would give 105"""
+        if self.fresh:
+            self.text.clear()
+        self.text.insert(text)
+
+    def back(self):
+        if self.fresh:
+            self.text.clear()
+        self.text.backspace()
+
+    def changed(self, _text):
+        self.fresh = False
+        self.check()
+
+    def moved(self, _old, _new):
+        self.fresh = False  # a tap in the text: it is being corrected
+
     def check(self):
         pass
 
@@ -154,12 +175,12 @@ class NumberPad(Pad):
         super().__init__(title or T("Valeur", "Value"), text, 380)
         point = N("0.0")[1]
         for i, k in enumerate("789456123"):
-            self.key(k, lambda k=k: self.text.insert(k), i // 3, i % 3)
-        self.key("0", lambda: self.text.insert("0"), 3, 0)
-        self.key(point, lambda: self.text.insert(point), 3, 1).setEnabled(
+            self.key(k, lambda k=k: self.insert(k), i // 3, i % 3)
+        self.key("0", lambda: self.insert("0"), 3, 0)
+        self.key(point, lambda: self.insert(point), 3, 1).setEnabled(
             decimals > 0)
         self.key("±", self.sign, 3, 2).setEnabled(low is None or low < 0)
-        self.key("⌫", self.text.backspace, 0, 3)
+        self.key("⌫", self.back, 0, 3)
         self.key("C", self.text.clear, 1, 3)
         if low is not None:
             self.hint.setText(N(T(f"De {low:g} à {high:g}{unit}",
@@ -201,11 +222,11 @@ class Keyboard(Pad):
                 self.letters.append(b)
         self.key("⇧", self.toShift, 4, 0)
         self.bSigns = self.key("", self.toSigns, 4, 1)
-        self.key(T("Espace", "Space"), lambda: self.text.insert(" "), 4, 2,
+        self.key(T("Espace", "Space"), lambda: self.insert(" "), 4, 2,
                  4)
-        self.key("‹", lambda: self.text.cursorBackward(False), 4, 6)
-        self.key("›", lambda: self.text.cursorForward(False), 4, 7)
-        self.key("⌫", self.text.backspace, 4, 8, 2)
+        self.key("‹", lambda: self.step(-1), 4, 6)
+        self.key("›", lambda: self.step(1), 4, 7)
+        self.key("⌫", self.back, 4, 8, 2)
         self.hint.hide()
         self.fill()
         self.adjustSize()
@@ -220,9 +241,13 @@ class Keyboard(Pad):
         self.bSigns.setText("abc" if self.signs else "$#+")
 
     def put(self, b):
-        self.text.insert(b.text().replace("&&", "&"))
+        self.insert(b.text().replace("&&", "&"))
         if self.shift:
             self.toShift()
+
+    def step(self, n):
+        self.fresh = False
+        self.text.setCursorPosition(self.text.cursorPosition() + n)
 
     def toShift(self):
         self.shift = not self.shift

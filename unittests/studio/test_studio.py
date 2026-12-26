@@ -2,6 +2,7 @@
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -12,14 +13,14 @@ os.environ["CNCSTUDIO_CONFIG"] = tempfile.mkdtemp()
 
 from PySide6.QtCore import QPoint, Qt, QTimer  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication, QPushButton  # noqa: E402
+from PySide6.QtWidgets import QApplication, QLabel, QPushButton  # noqa: E402
 
 qt = QApplication.instance() or QApplication([])
 from cncstudio.bootstrap import load  # noqa: E402
 
 Utils = load()
 from CNC import CNC  # noqa: E402
-from cncstudio import catalog, preflight, touch  # noqa: E402
+from cncstudio import catalog, preflight, touch, updater  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
 from cncstudio.window import Window  # noqa: E402
@@ -583,6 +584,7 @@ class Studio(unittest.TestCase):
 
         def type_(d):
             keys = {b.text(): b for b in d.findChildren(QPushButton)}
+            d.text.deselect()  # as a late focus change does
             for k in "5" + T(",", ".") + "25":
                 keys[k].click()
             self.assertEqual(d.value(), 5.25)
@@ -720,6 +722,118 @@ class Studio(unittest.TestCase):
         self.assertTrue(e.path.feedFirst)
         self.assertEqual(self.failures, [])
         e.cancelPreview()
+
+    def release(self, tag, trial=True, digest="sha256:" + "0" * 64,
+                url=None, body="- Nouveau\n\nSHA-256\nabc"):
+        name = f"CNC-Studio-{tag[8:]}-setup.exe"
+        return dict(tag_name=tag, prerelease=trial, draft=False, body=body,
+                    assets=[dict(name=name, size=5_000_000, digest=digest,
+                                 browser_download_url=url or updater.FILES
+                                 + f"{tag}/{name}")])
+
+    def test_9t_versions_to_offer(self):
+        R = self.release
+        found = updater.newer([
+            R("studio-v0.9.9"), R("studio-v0.11.0"), R("studio-v0.12.0"),
+            R("v0.20.0"), R("1.0.4"), R("studio-v0.10.10"),
+            R("studio-v0.30.0", digest=None),
+            R("studio-v0.31.0", url="https://example.com/x-setup.exe")],
+            "0.11.0")
+        self.assertEqual([v for v, _b, _a in found], [(0, 12, 0)])
+        self.assertNotIn("SHA", updater.notes(found))
+        self.assertEqual(len(updater.newer([R("studio-v1.2.0")], "1.1.0")), 0)
+        self.assertEqual(len(updater.newer([R("studio-v1.2.0", False)],
+                                           "1.1.0")), 1)
+
+    def test_9u_download_is_checked(self):
+        import hashlib
+        import http.server
+        data = os.urandom(900_000)
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(data)
+
+            def log_message(self, *_a):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        asset = dict(name="a-setup.exe", size=len(data), browser_download_url=
+                     f"http://127.0.0.1:{server.server_port}/",
+                     digest="sha256:" + hashlib.sha256(data).hexdigest())
+        seen = []
+        path = updater.download(asset, lambda *a: seen.append(a),
+                                lambda: False)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), data)
+        self.assertEqual(seen[-1], (len(data), len(data)))
+        self.assertIsNone(updater.download(asset, lambda *a: None,
+                                           lambda: True))
+        with self.assertRaises(OSError):
+            updater.download({**asset, "digest": "sha256:" + "0" * 64},
+                             lambda *a: None, lambda: False)
+        server.shutdown()
+        server.server_close()
+
+    def test_9v_portable_replaced_or_untouched(self):
+        def make(name, text):
+            d = tempfile.mkdtemp()
+            os.mkdir(os.path.join(d, "_internal"))
+            for f in (updater.EXE, "_internal/" + name):
+                with open(os.path.join(d, f), "w") as out:
+                    out.write(text)
+            return d
+
+        def names(d):
+            return sorted(os.listdir(d) + os.listdir(d + "/_internal"))
+        new, old = make("new.dll", "2"), make("old.dll", "1")
+        os.mkdir(os.path.join(old, "settings"))
+        before = names(old)
+        real, shutil_ = updater.shutil.copytree, updater.shutil
+
+        def fails(*_a):
+            raise OSError("disk full")
+        shutil_.copytree = fails
+        try:
+            with self.assertRaises(OSError):
+                updater.replace(new, old)
+        finally:
+            shutil_.copytree = real
+        self.assertEqual(names(old), before)
+        with open(os.path.join(old, updater.EXE)) as f:
+            self.assertEqual(f.read(), "1")
+        updater.replace(new, old)
+        self.assertEqual(names(old), sorted(
+            [updater.EXE, "_internal", "new.dll", "settings"]))
+
+    def test_9w_update_offered(self):
+        w, u = self.w, self.w.updater
+        self.connect()
+        self.touchScreen(800, 600)
+        u.received([self.release("studio-v99.0.0")], "", False)
+        self.assertTrue(u.strip.isVisible())
+        w.setMode(1)
+        w.setup.setCurrentIndex(0)
+        wait(lambda: False, 0.1)
+        self.assertEqual(w.setup.movePanel.verticalScrollBar().maximum(), 0)
+        self.e.running = True
+        u.refresh()
+        self.assertFalse(u.strip.isVisible())  # not while machining
+        self.assertFalse(u.allowed() and self.e.connected())
+        self.e.running = False
+        u.refresh()
+        d = self.modal(u.show_, lambda d: d.ignore())
+        self.assertIn("99.0.0", d.windowTitle() + "".join(
+            x.text() for x in d.findChildren(QLabel)))
+        self.assertFalse(u.strip.isVisible())
+        u.received([self.release("studio-v99.0.0")], "", False)
+        self.assertFalse(u.strip.isVisible())  # skipped
+        u.received([self.release("studio-v99.0.1")], "", False)
+        self.assertTrue(u.strip.isVisible())
+        u.later()
+        w.setTouch(False)
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library

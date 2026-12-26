@@ -21,6 +21,7 @@ colors = dict(DARK)
 
 ICONS = {
     "check": "M4 12l6 6L20 6",
+    "download": "M12 3v12M7 10l5 5 5-5M4 20h16",
     "file": "M6 3h8l4 4v14H6zM14 3v4h4",
     "chevron": "M4 8l8 8 8-8",
     "open": "M3 6h6l2 2h10v11H3zM3 10h18",
@@ -154,7 +155,8 @@ QPushButton#stop:disabled { background: %(raised)s; color: %(soft)s;
   border-color: %(line)s; }
 QPushButton#jog { min-width: 44px; min-height: 36px; padding: 4px; }
 QPushButton#row { text-align: left; padding: 8px 10px; }
-QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit {
+QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit,
+QTextBrowser {
   background: %(bg)s; border: 1px solid %(line)s; border-radius: 6px;
   padding: 5px 7px; min-height: 20px; selection-background-color: %(accent)s;
   selection-color: %(onaccent)s; }
