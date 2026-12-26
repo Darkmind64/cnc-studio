@@ -1892,5 +1892,230 @@ class Studio(unittest.TestCase):
         self.assertTrue(wait(lambda: CNC.vars["OvFeed"] == 100))
 
 
+    def machining(self, spindle="M3S8000\n"):
+        e = self.w.engine
+        e.gcode.init()
+        e.gcode.headerFooter()
+        e.gcode.addBlockFromString("a", f"G21G90\n{spindle}G1X0F60\n"
+                                   + "\n".join(f"G1X{60 * (i % 2)}"
+                                               for i in range(1, 12)))
+        e.refresh()
+        e.start()
+        self.assertTrue(wait(lambda: e.hwState() == "Run"))
+
+    def asCubiko(self):
+        """The simulated machine with the firmware of the Cubiko"""
+        e = self.w.engine
+        e.close()
+        old = e.library.machineId
+        e.library.setMachine("cubiko")
+        self.addCleanup(e.library.setMachine, old)
+        self.addCleanup(e.close)
+        e.openPort("sim", 115200, "GRBL1")
+        self.assertTrue(wait(lambda: idle(self.w) and e.cubiko()))
+        return e, e.simulator
+
+    def testPauseStopsTheSpindle(self):
+        self.connect()
+        w, e, sim = self.w, self.w.engine, self.sim
+        self.addCleanup(e.close)
+        self.assertTrue(wait(lambda: idle(w)))
+        sim.turned.clear()
+        sim.hasty = False
+        e.SPINUP = 1.0
+        self.addCleanup(delattr, e, "SPINUP")
+        self.machining()
+        e.pause()
+        self.assertTrue(wait(lambda: e.halt == "off"))
+        self.assertEqual(sim.turned, [False])
+        self.assertTrue(w.bGo.isEnabled())
+        w.bGo.click()
+        self.assertFalse(w.bGo.isEnabled())
+        self.assertTrue(wait(lambda: sim.turned == [False, True]))
+        self.assertEqual(e.hwState(), "Hold")
+        t = time.time()
+        self.assertTrue(wait(lambda: e.hwState() == "Run"))
+        self.assertGreater(time.time() - t, 0.8)
+        self.assertFalse(sim.hasty)
+        self.assertTrue(wait(lambda: not e._pause and e.soft is None))
+        # resumed at once after the pause: the same care
+        e.pause()
+        self.assertTrue(wait(lambda: e.halt))
+        e.resume()
+        self.assertTrue(wait(lambda: e.hwState() == "Run"))
+        self.assertEqual(len(sim.turned), 4)
+        self.assertFalse(sim.hasty)
+        self.assertTrue(wait(lambda: not e._pause and e.soft is None))
+        # stopped while the spindle gets back to its speed
+        e.pause()
+        self.assertTrue(wait(lambda: e.halt == "off"))
+        e.resume()
+        self.assertTrue(e.soft)
+        e.stopRun()
+        self.assertTrue(wait(lambda: not e.running and not e._purge))
+        self.assertTrue(wait(lambda: e.soft is None and e.halt is None))
+        self.assertTrue(wait(lambda: idle(w)))
+        # not when switched off, nor with a spindle that doesn't turn
+        for on, spindle in ((False, "M3S8000\n"), (True, "")):
+            Utils.setBool("Studio", "holdspindle", on)
+            sim.turned.clear()
+            self.machining(spindle)
+            e.pause()
+            self.assertTrue(wait(lambda: e.hwState() == "Hold"))
+            wait(lambda: False, 0.6)
+            self.assertEqual(sim.turned, [])
+            e.resume()
+            self.assertTrue(wait(lambda: e.hwState() == "Run", 1))
+            e.stopRun()
+            self.assertTrue(wait(lambda: idle(w)))
+
+    def testCoverOfTheCubiko(self):
+        """It starts again by itself when closed: held until Resume"""
+        e, sim = self.asCubiko()
+        w = self.w
+        e.SPINUP = 0.5
+        self.addCleanup(delattr, e, "SPINUP")
+        for paused in (False, True):  # opened while cutting, or in a pause
+            sim.alone.clear()
+            sim.hasty = False
+            self.machining()
+            if paused:
+                e.pause()
+                self.assertTrue(wait(lambda: e.halt == "off"))
+            sim.door = True
+            self.assertTrue(wait(lambda: CNC.vars["state"] == "Door:0"))
+            self.assertTrue(wait(lambda: sim.ov[0] == 10))
+            self.assertTrue(e.ajar())  # stopped, not closed
+            self.assertFalse(w.bGo.isEnabled())
+            self.assertIn("ouvert" if Utils.language == "fr" else "open",
+                          w.bannerText.text())
+            e.resume()
+            self.assertIsNone(e.soft)
+            sim.door = False
+            self.assertTrue(wait(lambda: sim.alone))
+            self.assertEqual(sim.alone[0][:2], (10, 25))
+            self.assertTrue(wait(lambda: e.closed))
+            wait(lambda: False, 1.0)
+            self.assertEqual(e.hwState(), "Hold")
+            self.assertTrue(e.running)
+            self.assertTrue(w.bGo.isEnabled())
+            self.assertFalse(w.notice.isVisible())
+            self.assertTrue(wait(lambda: CNC.vars["OvFeed"] == 100
+                                 and CNC.vars["OvRapid"] == 100))
+            w.bGo.click()
+            self.assertTrue(wait(lambda: e.hwState() == "Run"))
+            self.assertFalse(sim.hasty)
+            self.assertTrue(wait(lambda: not e.closed))
+            # stopped with the cover open: nothing stays at 10 %
+            sim.door = True
+            self.assertTrue(wait(lambda: e.guard))
+            e.stopRun()
+            sim.door = False
+            self.assertTrue(wait(lambda: not e.running and not e._purge
+                                 and e.guard is None))
+            self.assertEqual(CNC.vars["_OvFeed"], 100)
+            self.assertTrue(wait(lambda: idle(w)))
+
+    def testEmergencyStop(self):
+        from cncstudio import sensors
+        e, sim = self.asCubiko()
+        w = self.w
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and idle(w)))
+        d = sensors.Sensors(e)
+        d.show()
+        self.assertEqual(list(d.rows), ["X", "Y", "Z", "P", "RHS"])
+        sim.pins = "X"
+        self.assertTrue(wait(lambda: "X" in d.seen))
+        self.assertEqual(d.seen, {"X"})
+        ended = []
+        e.sig.finished.connect(ended.append)
+        self.addCleanup(e.sig.finished.disconnect, ended.append)
+        sim.pins = ""
+        self.machining()
+        sim.pins = "RHS"
+        self.assertTrue(wait(e.estop))
+        self.assertTrue(wait(lambda: "RHS" in d.seen))
+        d.accept()
+        self.assertTrue(wait(lambda: not e.running and not e._purge))
+        self.assertNotIn(True, ended)
+        self.assertTrue(wait(lambda: e.struck and not e.homed))
+        self.assertTrue(w.banner.isVisible())
+        self.assertFalse(w.bannerButton.isVisible())
+        self.assertFalse(e.ready())
+        self.assertFalse(w.setup.home.isEnabled())
+        self.assertEqual(preflight.worst(preflight.run(e)), "block")
+        sim.pins = ""
+        self.assertTrue(wait(lambda: not e.estop()))
+        self.assertTrue(wait(w.bannerButton.isVisible))
+        self.assertTrue(e.struck)
+        w.bannerButton.click()
+        self.assertTrue(wait(lambda: e.homed and not e.struck))
+        self.assertTrue(wait(lambda: not w.banner.isVisible()))
+        w.notice.hide()
+
+    def testCheckedByTheMachine(self):
+        self.connect()
+        w, e, sim = self.w, self.w.engine, self.sim
+        self.addCleanup(e.close)
+        self.assertTrue(wait(lambda: idle(w)))
+        done = []
+        e.sig.checked.connect(done.append)
+        self.addCleanup(e.sig.checked.disconnect, done.append)
+
+        def check(text):
+            done.clear()
+            self.failures.clear()
+            e.gcode.init()
+            e.gcode.headerFooter()
+            e.gcode.addBlockFromString("part", text)
+            e.refresh()
+            wait(lambda: False, 0.1)
+            self.assertTrue(w.machining.verify.isEnabled())
+            w.machining.verify.click()
+        self.w.setMode(2)
+        before = [CNC.vars["m" + a] for a in "xyz"]
+        wait(lambda: False, 0.5)  # after the answers of the connection
+        e.sendGCode("G55")
+        e.sendGCode("$G")
+        self.assertTrue(wait(lambda: CNC.vars["WCS"] == "G55" and idle(w)))
+        check("G21G90G54\nM3S5000\nG1X10F100\nG1Y5")
+        self.assertTrue(e.check)
+        self.assertFalse(e.ready())
+        self.assertTrue(wait(lambda: done))
+        self.assertEqual(done[0].errors, [])
+        self.assertTrue(wait(lambda: idle(w)))
+        self.assertEqual([CNC.vars["m" + a] for a in "xyz"], before)
+        self.assertEqual(CNC.vars["WCS"], "G55")  # as before it
+        self.assertFalse(e.spinning())
+        self.assertEqual(len(self.failures), 1)
+        check("G21G90\nG1X10F100\nM100\nG1Y5\nG77\nG1Y0")
+        self.assertTrue(wait(lambda: done))
+        self.assertEqual([x[1] for x in done[0].errors], ["M100", "G77"])
+        self.assertEqual(done[0].errors[0][0][1], 2)
+        self.assertIn("M100", self.failures[0][1])
+        self.assertFalse(CNC.vars.get("errcode"))
+        # beyond the travel: an alarm ends it, and it is unlocked
+        sim.settings[20] = 1
+        self.addCleanup(sim.settings.update, {20: 0})
+        check("G21G90\nG1X10F100\nG1Y5000\nG1Y0")
+        self.assertTrue(wait(lambda: done))
+        self.assertEqual(done[0].errors[-1][1:], ("G1Y5000", "ALARM:2"))
+        self.assertTrue(wait(lambda: idle(w)))
+        self.assertTrue(e.ready())
+        # STOP leaves the mode, says nothing
+        check("G21G90\n" + "\n".join(f"G1X{i % 9}F100" for i in range(4000)))
+        self.assertTrue(wait(lambda: e.running and e._acked > 20))
+        w.stop()
+        self.assertTrue(wait(lambda: e.check is None and idle(w)))
+        self.assertEqual(done, [])
+        # what would be written for good is not sent
+        check("G21G90\nG10L2P1X5\nG1X10F100")
+        self.assertIsNone(e.check)
+        self.assertEqual(len(self.failures), 1)
+        e.sendGCode("G54")
+        self.assertTrue(wait(lambda: idle(w)))
+
+
 if __name__ == "__main__":
     unittest.main()

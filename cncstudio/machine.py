@@ -582,7 +582,7 @@ class Setup(QTabWidget):
     # --- actions
     def ready(self):
         e = self.engine
-        return e.free() and e.hwState() == "Idle"
+        return e.ready()
 
     def goZero(self):
         e = self.engine
@@ -671,7 +671,7 @@ class Setup(QTabWidget):
             ok = False
         alarm = self.engine.connected() and self.engine.hwState() in (
             "Alarm", "ALARM")
-        self.home.setEnabled(ok or alarm)
+        self.home.setEnabled((ok or alarm) and not e.estop())
         box = self.engine.path.cutBounds()
         self.outline.setEnabled(ok and box is not None)
         self.fake.setVisible(self.engine.simulator is not None)
@@ -758,6 +758,12 @@ class Machining(Panel):
         right.append(row(*[expand(button(f"{p} %", name="jog", slot=lambda p=p:
                        engine.setOverride("Rapid", p)))
                        for p in (25, 50, 100)], spacing=6))
+        self.verify = button(T("Vérifier sur la machine",
+                               "Check on the machine"),
+                             lambda: self.window().verify(), tip=T(
+            "La machine lit tout le programme sans bouger, et dit les lignes "
+            "qu'elle refuserait.", "The machine reads the whole program "
+            "without moving, and tells the lines it would refuse."))
         self.nextText = label()
         self.nextButton = button(T("Afficher ce passage", "Show this pass"),
                                  self.goNext, primary=True)
@@ -782,6 +788,7 @@ class Machining(Panel):
             row(self.again, button(T("Oublier", "Forget"), self.forget),
                 None))
         self.add(Duo([self.title, self.bar, self.time, self.line,
+                      row(self.verify, None),
                       self.resumeCard, self.nextCard], right))
         self.nextCard.hide()
         self.resumeCard.hide()
@@ -790,10 +797,11 @@ class Machining(Panel):
         engine.sig.program.connect(self.offer)
         engine.sig.running.connect(
             lambda r: r and (self.resumeCard.hide(), self.setMark(None)))
+        engine.sig.checked.connect(lambda _c: self.offer())
         self.end()
         engine.sig.finished.connect(self.showNext)
         engine.sig.running.connect(
-            lambda r: r and self.nextCard.hide())
+            lambda r: r and engine.job != "check" and self.nextCard.hide())
         engine.sig.state.connect(self.show_)
         engine.sig.program.connect(self.show_)
         engine.sig.progress.connect(lambda *_a: self.show_())
@@ -898,6 +906,14 @@ class Machining(Panel):
                 b, ln = cur
                 self.line.setText(T("Ligne ", "Line ") + f"{e._acked} : "
                                   + str(e.gcode.blocks[b][ln]))
+        elif e.check:
+            done = e.progress() if e.running else 0.0
+            self.title.setText(T("La machine lit le programme",
+                                 "The machine reads the program"))
+            self.bar.setMaximum(1000)
+            self.bar.setValue(int(done * 1000))
+            self.time.setText(T("Rien ne bouge.", "Nothing moves."))
+            self.line.setText("")
         else:
             box = e.path.cutBounds()
             self.title.setText(T("Prêt à usiner", "Ready to machine") if box
@@ -906,6 +922,9 @@ class Machining(Panel):
             self.time.setText(T(f"Durée estimée {minutes(e)}",
                                 f"Estimated time {minutes(e)}") if box else "")
             self.line.setText("")
+        self.verify.setVisible(not e.running and not e.check)
+        self.verify.setEnabled(e.ready() and e.path.cutBounds() is not None
+                               and e.previewCount is None)
         for kind, (v, now) in self.value.items():
             v.setText(f"{CNC.vars['Ov' + kind]} %")
         self.value["Feed"][1].setText(f"{CNC.vars['curfeed']:.0f} mm/min")

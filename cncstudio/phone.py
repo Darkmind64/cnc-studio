@@ -134,7 +134,7 @@ class Phone:
         s = int(e.elapsed()) if running else int(e.duration)
         alarm = hw in ("Alarm", "ALARM")
         self.server.state = dict(
-            state=stateText(CNC.vars["state"]) if e.connected()
+            state=stateText(CNC.vars["state"], e) if e.connected()
             else T("Machine non connectée", "Not connected"),
             kind="alarm" if e.connected() and alarm else
             "wait" if running and (e.waits() or e._pause) else self.kind,

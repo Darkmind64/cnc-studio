@@ -85,12 +85,48 @@ def execute_line(line):
         pos[2] = z
         say(f"[PRB:{fmt(pos)}:1]")
         return "ok"
+    if state == "Check" and SIM.settings[20] and "G10" not in line:
+        words = dict((a, float(v)) for a, v in WORDPAT.findall(line))
+        if beyond_travel(target(words, modes["distance"] == 91)):
+            soft_limit()
+            return None
     return _execute_line(line)
+
+
+def shown():
+    return "Door:0" if SIM.light is not None and SIM.door \
+        and state.startswith("Hold") else state
 
 
 def realtime(c):
     global state
     ov = SIM.ov
+    if c == b"?" and SIM.pins == "RHS" and not SIM.struck:
+        SIM.struck = True
+        c = b"\x18"
+    elif c == b"?" and SIM.pins != "RHS":
+        SIM.struck = False
+    if c == b"\x9e":
+        if state.startswith("Hold") and modes["spindle"] != 5:
+            SIM.halted = not SIM.halted
+            SIM.turned.append(not SIM.halted)
+        return True
+    if c == b"~" and state.startswith("Hold"):
+        SIM.hasty |= SIM.halted  # GRBL starts the spindle and moves at once
+        SIM.halted = False
+        SIM.started = tuple(ov)
+    if SIM.light is not None and c == b"?":  # the cover of the Cubiko
+        if SIM.door:
+            SIM.open = True
+            if state == "Run" and modes["spindle"] != 5:
+                state = "Hold:0"
+        elif SIM.open:
+            SIM.open = False
+            if state.startswith("Hold"):  # it starts again by itself
+                SIM.halted = False
+                SIM.alone.append(tuple(ov))
+                state = "Run" if planner or current else "Idle"
+        return _realtime(c)
     if c in b"\x90\x91\x92\x93\x94":
         ov[0] = max(10, min(200, 100 if c == b"\x90" else ov[0] + {
             0x91: 10, 0x92: -10, 0x93: 1, 0x94: -1}[c[0]]))
@@ -104,6 +140,7 @@ def realtime(c):
     else:
         if c == b"\x18":
             ov[:] = [100, 100, 100]
+            SIM.halted = False
         elif c == b"?" and SIM.door and state in ("Run", "Hold:0", "Idle"):
             state = "Door:1"
         elif c == b"?" and not SIM.door and state == "Door:1":
@@ -165,6 +202,12 @@ class Simulator:
         self.door = False   # the cover is open
         self.light = None   # changes of the light, for a machine with one
         self.contact = False  # the plate touches the tool
+        self.pins = ""      # other inputs active, as in Pn:
+        self.struck = self.open = False
+        self.halted = False  # spindle stopped by 0x9E
+        self.hasty = False   # moved before the spindle turned
+        self.turned = []     # what 0x9E did
+        self.alone = []      # overrides when the cover started it again
         with open(FAKE, encoding="utf-8") as f:
             src = f.read()
         head = "\ndef execute_line(line):"
@@ -175,7 +218,8 @@ class Simulator:
         src = src.replace(head, EXTRA).replace(
             status, "|WCO:{fmt(wco)}"
             "|Ov:{','.join(map(str, SIM.ov))}"
-            "{'|Pn:P' if SIM.contact else ''}>")
+            "{'|Pn:' if SIM.contact or SIM.pins else ''}"
+            "{'P' if SIM.contact else ''}{SIM.pins}>")
         for old, new in (
                 ('    wco = offsets[modes["wcs"]]\n', "    wco = offset()\n"),
                 ("if machine else offsets[modes[\"wcs\"]]",
@@ -186,7 +230,8 @@ class Simulator:
                  'say(f"[{name}:{fmt(g92 if name == \'G92\' else [0] * 3)},'
                  '0.000]")'),
                 ("{modes['s']:.0f}\"", "{modes['s'] * (modes['spindle'] != "
-                 "5):.0f}\""),
+                 "5 and not SIM.halted):.0f}\""),
+                ('say(f"<{state}|', 'say(f"<{shown()}|'),
                 ("        planner.clear()\n        current = None\n"
                  "        critical = False\n",
                  "        planner.clear()\n        g92[:] = [0.0] * 3\n"

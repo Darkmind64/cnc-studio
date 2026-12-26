@@ -15,27 +15,30 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox,
 import Utils
 from CNC import CNC
 
-from . import (APP, __version__, autostart, awake, lamp, messages, phone, preflight,
-               recent, sounds, theme, touch, transfer)
+from . import (APP, __version__, autostart, awake, lamp, messages, phone,
+               preflight, recent, sounds, theme, touch, transfer)
+from .check import Check
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
 from .machine import Machining, Positions, Readout, Setup
 from .prepare import Prepare
+from .sensors import Sensors
 from .view3d import View3D
 from .notice import Notice, Watcher
 from .updater import Updater
 from .widgets import Dialog, Duo, button, expand, label, row
 
 
-def stateText(state):
+def stateText(state, engine=None):
     main = state.split(":")[0]
     return {
         "Idle": T("Prête", "Ready"), "Run": T("Usinage", "Running"),
         "Jog": T("Déplacement", "Moving"), "Hold": T("En pause", "On hold"),
         "Home": T("Prise d'origine", "Homing"),
         "Alarm": T("Alarme", "Alarm"), "ALARM": T("Alarme", "Alarm"),
-        "Door": T("Capot refermé", "Cover closed") if state == "Door:0"
+        "Door": T("Capot refermé", "Cover closed")
+        if state == "Door:0" and not (engine and engine.ajar())
         else T("Capot ouvert", "Cover open"),
         "Check": T("Vérification", "Check"), "Sleep": T("Veille", "Asleep"),
         "Tool": T("Changement d'outil", "Tool change"),
@@ -285,6 +288,17 @@ class Settings(Dialog):
         form.addRow(T("Connexion", "Connection"), self.auto)
         self.rLimits = row((self.limits, 1), self.bLimits)
         form.addRow(T("Limites logicielles", "Soft limits"), self.rLimits)
+        self.hold = QCheckBox(T("Arrêter la broche pendant une pause",
+                                "Stop the spindle during a pause"))
+        self.hold.setChecked(window.engine.stops())
+        self.hold.setToolTip(T(
+            "À la reprise, elle retrouve sa vitesse avant que la machine "
+            "bouge.", "To resume, it gets back to its speed before the "
+            "machine moves."))
+        form.addRow(T("Pause", "Pause"), self.hold)
+        form.addRow(T("Capteurs", "Sensors"), row(button(
+            T("Tester les capteurs", "Test the sensors"),
+            lambda: Sensors(window.engine, self).exec()), None))
         self.showLimits()
         window.engine.sig.state.connect(self.showLimits)
         form = page(T("Téléphone", "Phone"))
@@ -351,6 +365,7 @@ class Settings(Dialog):
         Utils.setBool("Studio", "autoconnect", self.auto.isChecked())
         if not self.auto.isChecked() and self.window_.connector:
             self.window_.connector.stop()
+        Utils.setBool("Studio", "holdspindle", self.hold.isChecked())
         Utils.setBool("Studio", "sound", self.sound.isChecked())
         Utils.setBool("Studio", "notice", self.big.isChecked())
         Utils.setBool("Studio", "lamp", self.lamp.isChecked())
@@ -633,6 +648,7 @@ class Window(QMainWindow):
         # Queued: a window opened within the tick would stop the ticks, so the
         # program being sent and the end of a STOP
         e.sig.failed.connect(self.failed, Qt.ConnectionType.QueuedConnection)
+        e.sig.checked.connect(lambda c: e.sig.failed.emit(*c.text()))
         for key, slot in ((QKeySequence.StandardKey.Open, self.open),
                           (QKeySequence.StandardKey.Save, self.save),
                           (QKeySequence.StandardKey.Undo, e.undo),
@@ -1060,6 +1076,19 @@ class Window(QMainWindow):
             self.setMode(2)
             e.start()
 
+    def verify(self):
+        """The program read by the machine, without a move"""
+        e = self.engine
+        line = Check.writes(e)
+        if line:
+            self.failed(T("Vérification impossible", "Can't check"), T(
+                f"La ligne « {line} » changerait la mémoire de la machine, "
+                "même pendant une vérification.",
+                f"The line “{line}” would change the memory of the machine, "
+                "even during a check."))
+        else:
+            e.verify()
+
     def startAt(self, block, line):
         """An interrupted program, from one of its lines"""
         e = self.engine
@@ -1124,7 +1153,7 @@ class Window(QMainWindow):
                else c["good"])
         self.dot.setStyleSheet(f"color: {col}; font-size: 16px")
         self.state.setText(stateText(CNC.vars["state"] if not e._noReply
-                                     else state))
+                                     else state, e))
         self.port.setText(T("machine simulée", "simulated machine")
                           if e.simulator else
                           f"{e.controller}, {display(e.serial.port)}"
@@ -1136,12 +1165,13 @@ class Window(QMainWindow):
         self.bGo.setText(T("Reprendre", "Resume") if paused
                          else T("Démarrer", "Start"))
         self.bGo.setEnabled(e.free() and not paused
-                            or paused and not e.ajar() and not e.soft)
+                            or paused and not e.ajar() and not e.soft
+                            and not e.guard)
         self.tState.setText(self.state.text())
         self.tState.setStyleSheet(f"color: {col}")
         self.readout.setVisible(self.touch and ok)
         self.bConnect.setVisible(not (self.touch and ok))
-        self.bPause.setEnabled(ok and not paused
+        self.bPause.setEnabled(ok and not paused and not e.check
                                and (e.running or main in ("Run", "Jog")))
         self.bStop.setEnabled(ok)
         awake.keep(ok and (e.running or e.spinning()))
@@ -1150,7 +1180,23 @@ class Window(QMainWindow):
     def showBanner(self, ok, main):
         e = self.engine
         text, hint = "", False
-        if ok and main == "Door":
+        slot = name = None
+        if ok and e.estop():
+            text = T("Arrêt d'urgence enfoncé. Réglez le problème, puis "
+                     "déverrouillez le bouton.", "Emergency stop pressed. "
+                     "Solve the problem, then release the button.")
+        elif ok and e.struck and main != "Home":
+            text = T("Arrêt d'urgence relâché. La machine a pu perdre sa "
+                     "position. Dégagez le plateau, puis refaites l'origine : "
+                     "elle va bouger.", "Emergency stop released. The machine "
+                     "may have lost its position. Clear the table, then home "
+                     "it: it will move.")
+            slot, name = e.home, T("Origine machine", "Home")
+        elif ok and e.closed:
+            text = T("Capot refermé. Appuyez sur Reprendre quand vos mains "
+                     "sont dégagées.", "Cover closed. Press Resume once your "
+                     "hands are clear.")
+        elif ok and main == "Door":
             text = T("Capot ouvert : la machine est arrêtée. Refermez-le, "
                      "puis appuyez sur Reprendre.",
                      "Cover open: the machine is stopped. Close it, then "
@@ -1179,9 +1225,12 @@ class Window(QMainWindow):
             text = e._msg
         alarm = main in ("Alarm", "ALARM")
         self.bannerText.setText(text)
-        self.bannerButton.setVisible(main != "Door")
-        self.bannerButton.setIcon(theme.icon("unlock") if alarm else QIcon())
-        self.bannerButton.setText(T("Déverrouiller", "Unlock") if alarm
+        self.bannerButton.setVisible(bool(slot) or main != "Door"
+                                     and not e.closed and not e.estop())
+        self.bannerButton.setIcon(theme.icon("unlock")
+                                  if alarm and not slot else QIcon())
+        self.bannerButton.setText(name if slot
+                                  else T("Déverrouiller", "Unlock") if alarm
                                   else T("Palper Z", "Probe Z") if hint
                                   else "OK")
         c = theme.colors
@@ -1194,7 +1243,7 @@ class Window(QMainWindow):
         except RuntimeError:
             pass
         self.bannerButton.clicked.connect(
-            lambda *_a: self.unlock() if alarm
+            lambda *_a: slot() if slot else self.unlock() if alarm
             else self.goto("probe") if hint else e.clearError())
 
     def showProgram(self):

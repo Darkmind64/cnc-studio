@@ -37,6 +37,10 @@ def run(engine, at=None):
         add(BLOCK, T("Machine non connectée", "Machine not connected"),
             T("Ouvrez la connexion en bas de la fenêtre.",
               "Open the connection at the bottom of the window."))
+    elif engine.estop():
+        add(BLOCK, T("Arrêt d'urgence enfoncé", "Emergency stop pressed"),
+            T("Déverrouillez le bouton, puis refaites l'origine.",
+              "Release the button, then home the machine."))
     elif hw != "Idle":
         add(BLOCK, T(f"La machine n'est pas prête ({hw})",
                      f"The machine is not ready ({hw})"),

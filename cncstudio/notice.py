@@ -71,6 +71,7 @@ class Watcher:
     def __init__(self, engine, notice):
         self.engine, self.notice = engine, notice
         self.before, self.waited = "", False
+        self.pressed = False
         engine.sig.state.connect(self.look)
         engine.sig.running.connect(self.running)
         engine.sig.finished.connect(self.finished)
@@ -79,13 +80,20 @@ class Watcher:
         e = self.engine
         now = e.hwState() if e.connected() else ""
         alarm = now in ("Alarm", "ALARM")
+        pressed = e.estop()
+        if pressed and not self.pressed:
+            self.notice.tell("alarm", T("Arrêt d'urgence", "Emergency stop"),
+                             T("La machine est arrêtée. Réglez le problème "
+                               "avant de déverrouiller le bouton.",
+                               "The machine is stopped. Solve the problem "
+                               "before releasing the button."))
         # not the alarm a machine starts with
-        if alarm and self.before in ("Run", "Jog", "Home", "Hold", "Door"):
+        elif not pressed and alarm and self.before in ("Run", "Jog", "Home", "Hold", "Door"):
             self.notice.tell("alarm", T("Alarme", "Alarm"), T(
                 "La machine s'est arrêtée. Regardez ce qui l'a bloquée avant "
                 "de la déverrouiller.", "The machine has stopped. See what "
                 "blocked it before unlocking it."))
-        self.before = now
+        self.before, self.pressed = now, pressed
         waits = e.waits()
         if waits and not self.waited and now == "Door":
             self.notice.tell("wait", T("Capot ouvert", "Cover open"), T(

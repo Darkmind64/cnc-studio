@@ -3,12 +3,9 @@
 it: 0xA2 off, 0xA3 on. Read in the firmware of the Genmitsu Cubiko (V44.2,
 December 2026), not in its manual. Never sent to another firmware: grblHAL
 takes 0xA3 for the end of a tool change."""
-import re
-
 from PySide6.QtCore import QObject, QTimer, Signal
 
 import Utils
-from CNC import CNC
 
 OFF, ON = b"\xa2", b"\xa3"
 # changes of the light, milliseconds between two
@@ -34,10 +31,7 @@ class Lamp(QObject):
         engine.sig.state.connect(self.look)
 
     def available(self):
-        e = self.engine
-        return e.connected() and "grbl_43" in CNC.vars \
-            and "grbl_103" in CNC.vars \
-            and bool(re.match(r"V\d+\.\d+\.20\d{6}", e.version))
+        return self.engine.cubiko()
 
     def look(self):
         known = self.available()

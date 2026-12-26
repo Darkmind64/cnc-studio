@@ -18,6 +18,7 @@ from Sender import Sender, NOT_CONNECTED
 from ToolsPage import Tools
 
 from . import autostart, catalog, library
+from .check import Check
 from .i18n import T
 from .library import Library
 from .resume import Memory, job
@@ -25,6 +26,7 @@ from .simulator import Simulator
 from .toolpath import Toolpath, reported, travel
 
 SIMULATED = "sim"  # port of the simulated machine
+SPINDLE = b"\x9e"   # stops or starts the spindle during a hold
 
 
 class Signals(QObject):
@@ -39,6 +41,7 @@ class Signals(QObject):
     finished = Signal(bool)         # a program ended, True when complete
     zero = Signal()                 # work zero or relief changed
     homed = Signal()                # the table is now located
+    checked = Signal(object)        # the Check the machine has done
 
 
 class Selection:
@@ -129,6 +132,12 @@ class Engine(Sender):
         self.spaces = {}        # axis: lowest and highest machine position
         self.version = ""
         self.soft = None        # a gentle resume, see resume()
+        self.guard = None       # cover opened: the overrides before
+        self.closed = False     # closed again, waiting for the user
+        self.halt = None        # spindle stopped by a pause
+        self.check = None       # the machine reads the program
+        self.struck = False     # emergency stop used, not homed since
+        self._pressed = False
         self.options = ""       # build options GRBL reports with $I
         self._homing = None     # [start, status reports to wait for]
         self._reports = 0
@@ -368,6 +377,7 @@ class Engine(Sender):
         """Connected, and nothing runs or ends"""
         return (self.connected() and not self.running and not self._purge
                 and not self.programs and not self.cleanAfter
+                and not self.check
                 and self.inbox.empty())
 
     def hwState(self):
@@ -385,6 +395,7 @@ class Engine(Sender):
             address = self.simulator.url
         self.homed, self.spaces, self.options = False, {}, ""
         self.version, self.soft = "", None
+        self.struck = self._pressed = False
         self._homing = None
         self.unknown = None
         self.open(address, baud)
@@ -407,6 +418,8 @@ class Engine(Sender):
         self.waiting, self.manual = None, False
         self.zCutter = None
         self.endSoft()
+        self.guard = self.halt = self.check = None
+        self.closed = self.struck = self._pressed = False
         self.homed, self.spaces, self._homing = False, {}, None
         self.sig.state.emit()
 
@@ -430,6 +443,9 @@ class Engine(Sender):
                 and line.strip().endswith(":8"):
             self.log.put((Sender.MSG_RECEIVE, line))
             return
+        if self.check and self.check.refused(line, failed, alarm):
+            self.log.put((Sender.MSG_ERROR, line))
+            return
         if alarm and line.strip().split(":")[-1] not in ("2", "4", "5"):
             self.homed, self.spaces = False, {}  # the position is lost
         super().error(line, failed, alarm)
@@ -444,6 +460,7 @@ class Engine(Sender):
             self._homing = None
             if self.hwState() == "Idle":
                 self.homed = True
+                self.struck = False
                 self.spaces = self._findSpaces()
                 self.sig.homed.emit()
                 self.sig.state.emit()
@@ -523,7 +540,8 @@ class Engine(Sender):
         return ["G92.1", f"G21G10L2P{p}X{x:.4f}Y{y:.4f}Z{z - tlo:.4f}"]
 
     def ready(self):
-        return self.free() and self.hwState() == "Idle"
+        return self.free() and self.hwState() == "Idle" \
+            and not self.estop()
 
     def still(self):
         """Ready, with nothing on its way"""
@@ -717,12 +735,99 @@ class Engine(Sender):
     SPINUP = 4.0  # seconds
     SLOW = dict(Feed=10, Rapid=25)
 
+    def cubiko(self):
+        """The firmware of the Genmitsu Cubiko, read in December 2026"""
+        return self.connected() and "grbl_43" in CNC.vars \
+            and "grbl_103" in CNC.vars \
+            and bool(re.match(r"V\d+\.\d+\.20\d{6}", self.version))
+
     def ajar(self):
-        """The cover is still open"""
-        return CNC.vars["state"] in ("Door:1", "Door:2", "Door")
+        """The cover is still open. The Cubiko says Door:0 for stopped, GRBL
+        for closed"""
+        return CNC.vars["state"] in ("Door:1", "Door:2", "Door") \
+            or self.hwState() == "Door" and self.cubiko()
+
+    # The Cubiko starts again by itself when its cover closes, even in a pause
+    # of the user, with a spindle that doesn't turn yet. It can't be told not
+    # to: so it is slowed down as soon as the cover opens, and asked to hold
+    # without a break until it stands with the cover closed.
+    def _stepCover(self, now):
+        state = self.hwState()
+        if self.closed and state != "Hold":
+            self.closed = False
+        if not self.running or self._purge:
+            self.endGuard()
+        elif state == "Door" and self.cubiko():
+            if self.guard is None:
+                self.endSoft()
+                self.guard = {k: CNC.vars["_Ov" + k] for k in self.SLOW}
+                for k, v in self.SLOW.items():
+                    self.setOverride(k, min(v, CNC.vars["_Ov" + k]))
+            self.mcontrol.feedHold()
+        elif self.guard and state == "Hold":
+            self.endGuard()
+            self.closed = self.asked = True
+        elif self.guard:
+            self.mcontrol.feedHold()
+
+    def endGuard(self):
+        guard, self.guard = self.guard, None
+        for k, v in (guard or {}).items():
+            if CNC.vars["_Ov" + k] == min(self.SLOW[k], v):
+                self.setOverride(k, v)
+
+    # A pause also stops the spindle: 0x9E, only read by GRBL 1.1 when it
+    # holds, stops it then starts it again. GRBL would move at once after
+    # that, so CNC Studio starts it, waits, then resumes.
+    @staticmethod
+    def stops():
+        return Utils.getBool("Studio", "holdspindle", True)
+
+    def turning(self):
+        return float(CNC.vars.get("curspindle") or 0) > 0
+
+    def _stepHalt(self, now):
+        if self.hwState() != "Hold" or not self.running or self._purge:
+            self.halt = None
+        elif self.halt is None:
+            if self.turning() and not self.soft and not self.guard \
+                    and CNC.vars["state"] != "Hold:1" and self.stops() \
+                    and self.controller == "GRBL1" and not library.grbl("32"):
+                self.halt = "asked"
+                self.serial_write(SPINDLE)
+        elif self.halt == "asked" and not self.turning():
+            self.halt = "off"
+
+    def estop(self):
+        """Pressed. This input of the Cubiko is read as three buttons"""
+        return set("RHS") <= set(CNC.vars.get("pins") or "") \
+            and self.cubiko()
+
+    def _checkStop(self):
+        pressed = self.estop()
+        if pressed and not self._pressed:
+            self.struck = self.aborted = True
+            self.homed, self.spaces = False, {}
+        if pressed != self._pressed:
+            self._pressed = pressed
+            self.sig.state.emit()
+
+    def verify(self):
+        """The machine reads the program, nothing moves"""
+        if self.still() and not self.check:
+            self.check = Check(self)
+            self.sig.state.emit()
 
     def resume(self, event=None):
-        if self.soft or self.ajar():
+        if self.soft or self.ajar() or self.guard:
+            return
+        if self.hwState() == "Hold" and self.halt:
+            self.soft = dict(step="spin", until=time.time() + 2, before={})
+            self.sig.message.emit(T(
+                "La broche reprend sa vitesse, puis l'usinage repart",
+                "The spindle gets back to its speed, then the program goes "
+                "on"))
+            self.sig.state.emit()
             return
         if self.hwState() == "Door" and self.running \
                 and self.mcontrol.has_override:
@@ -753,6 +858,30 @@ class Engine(Sender):
         s = self.soft
         if not self.running or self._purge:
             self.endSoft()
+        elif s["step"] in ("spin", "turn") and self.hwState() != "Hold":
+            self.endSoft()  # the cover, or an alarm
+        elif s["step"] == "spin":
+            if s.get("sent") and self.turning():
+                s.update(step="turn", until=now + self.SPINUP)
+            elif not s.get("sent") and not self.turning():
+                s.update(sent=True, until=now + 2)
+                self.serial_write(SPINDLE)
+            elif now > s["until"]:
+                if s.get("sent"):
+                    self.endSoft()
+                    self.sig.message.emit(T(
+                        "La broche n'a pas redémarré : reprise annulée. "
+                        "Appuyez de nouveau sur Reprendre.",
+                        "The spindle did not start: not resumed. Press "
+                        "Resume again."))
+                    self.sig.state.emit()
+                else:  # it never stopped
+                    s.update(step="go", until=now + 5)
+                    self.go()
+        elif s["step"] == "turn":
+            if now > s["until"]:
+                s.update(step="go", until=now + 5)
+                self.go()
         elif s["step"] == "slow":
             if CNC.vars["OvFeed"] <= CNC.vars["_OvFeed"] \
                     and CNC.vars["OvRapid"] <= CNC.vars["_OvRapid"]:
@@ -766,7 +895,9 @@ class Engine(Sender):
                     "The machine did not slow down: not started. Press "
                     "Resume again."))
         elif s["step"] == "go":
-            if self.hwState() == "Run":
+            if not s["before"] and self.hwState() != "Hold":
+                self.endSoft()
+            elif self.hwState() == "Run":
                 s.update(step="wait", until=now + self.SPINUP)
             elif now > s["until"]:
                 self.endSoft()
@@ -778,7 +909,7 @@ class Engine(Sender):
     def waits(self):
         """The program itself waits for the user: tool change, M0"""
         return self.running and self.job == "program" and (
-            self._toolChange or self.hwState() == "Door"
+            self._toolChange or self.guard or self.hwState() == "Door"
             or self.hwState() == "Hold" and not self.asked
             and not self._purge)
 
@@ -846,8 +977,13 @@ class Engine(Sender):
             self._checkHoming(now)
         if self.waiting:
             self._checkWaiting()
+        self._stepCover(now)
         if self.soft:
             self._stepSoft(now)
+        self._stepHalt(now)
+        self._checkStop()
+        if self.check:
+            self.check.step(now)
         if self.manual:
             # The reports tell when something else stopped it. GRBL built
             # without a variable speed always reports 0: then it is not seen
@@ -860,7 +996,7 @@ class Engine(Sender):
         if self._posUpdate:
             self._posUpdate = False
             self._pause = self.hwState() in ("Hold", "Door") \
-                or bool(self._toolChange)
+                or bool(self._toolChange or self.guard)
             self.sig.state.emit()
         if self._gUpdate:
             self._gUpdate = False
