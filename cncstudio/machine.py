@@ -47,6 +47,7 @@ class Positions(QWidget):
             self.zero.append(z)
         grid.setColumnStretch(1, 1)
         engine.sig.state.connect(self.show_)
+        engine.sig.zero.connect(self.show_)
         engine.sig.running.connect(lambda _r: self.show_())
         self.show_()
 
@@ -60,7 +61,9 @@ class Positions(QWidget):
                             f"{c['text'] if ok else c['soft']};")
             self.mach[a].setText(T("machine ", "machine ")
                                  + f"{CNC.vars['m' + a]:.3f}" if ok else "")
-        for z in self.zero:
+        for a, z in zip("xyz", self.zero):
+            z.setText(T("Zéro", "Zero")
+                      + (" ✓" if a in self.engine.zeroed else ""))
             z.setEnabled(self.engine.free()
                          and self.engine.hwState() == "Idle")
 
@@ -305,6 +308,7 @@ class Setup(QTabWidget):
         self.addTab(self.probePage(), T("Palper Z", "Probe Z"))
         self.addTab(self.mapPage(), T("Relief", "Relief"))
         engine.sig.state.connect(self.update_)
+        engine.sig.zero.connect(self.update_)
         engine.sig.running.connect(lambda _r: self.update_())
         engine.sig.probe.connect(self.showMap)
         engine.sig.program.connect(self.showMap)
@@ -494,6 +498,11 @@ class Setup(QTabWidget):
         contact = "P" in str(CNC.vars.get("pins", ""))
         for b in (self.xy, self.goto, self.home, *self.zeros):
             b.setEnabled(ok)
+        done = self.engine.zeroed
+        for a, b in zip("xyz", self.zeros):
+            b.setText(f"{a.upper()} = 0" + (" ✓" if a in done else ""))
+        self.xy.setText(T("Zéro X et Y", "Zero X and Y")
+                        + (" ✓" if {"x", "y"} <= done else ""))
         alarm = self.engine.connected() and self.engine.hwState() in (
             "Alarm", "ALARM")
         self.home.setEnabled(ok or alarm)

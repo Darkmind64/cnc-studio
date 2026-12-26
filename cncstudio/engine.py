@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The Sender of bCNC driven by Qt, with what the CAM tools expect of the
 application (gcode, editor, tools, refresh...)."""
+import re
 import os
 import time
 from collections import deque
@@ -14,6 +15,7 @@ from CNC import CNC, WCS
 from Sender import Sender, NOT_CONNECTED
 from ToolsPage import Tools
 
+from . import catalog
 from .i18n import T
 from .library import Library
 from .simulator import Simulator
@@ -207,9 +209,20 @@ class Engine(Sender):
     # A tool runs for real, the result is kept or undone
     def previewTool(self, tool):
         self.cancelPreview()
+        empty = [v[3] for v in tool.variables
+                 if v[0] in catalog.REQUIRED.get(tool.name, ())
+                 and not tool[v[0]]]
+        if empty:
+            self.sig.failed.emit(T("Valeurs à remplir", "Values to fill in"),
+                                 "\n".join(empty))
+            return False
         before = len(self.gcode.undoredo.undoList)
+        old = {id(b) for b in self.gcode.blocks}
         try:
             tool.execute(self)
+            for b in self.gcode.blocks:
+                if id(b) not in old and b.name() not in ("Header", "Footer"):
+                    self.complete(b)
         except Exception as e:
             Utils.addException()
             self.sig.failed.emit(T("L'outil a échoué", "The tool failed"),
@@ -217,6 +230,22 @@ class Engine(Sender):
         self.previewCount = before
         self.refresh()
         return len(self.gcode.undoredo.undoList) > before
+
+    @staticmethod
+    def complete(block):
+        """The simple shapes give no feed and move to their start without
+        going up first: GRBL refuses the first, the tool may drag"""
+        code = [re.sub(r"\(.*?\)|;.*", "", s).lower() for s in block]
+        cut = next((i for i, s in enumerate(code)
+                    if re.search(r"g0*[123](?!\d)", s)), None)
+        if cut is None:
+            return
+        if not any("f" in s for s in code[:cut + 1]):
+            block[cut] += " " + CNC.fmt("f", CNC.vars["cutfeed"])
+        move = next((i for i, s in enumerate(code[:cut])
+                     if re.search(r"g0+(?!\d)", s)), None)
+        if move is not None and "z" not in code[move]:
+            block.insert(move, CNC.zsafe())
 
     def keepPreview(self):
         self.previewCount = None
@@ -392,6 +421,8 @@ class Engine(Sender):
         z = self.relief(CNC.vars["wx"], CNC.vars["wy"])
         self.wcsSet(**{a: z if a == "z" else 0.0 for a in axes})
         self.zeroed.update(axes)
+        names = ", ".join(a.upper() for a in axes)
+        self.sig.message.emit(T(f"Zéro réglé : {names}", f"Zero set: {names}"))
         if "z" in axes:
             self.zCutter = self.passCutter
         if set(axes) & {"x", "y"} and self.mapDone():

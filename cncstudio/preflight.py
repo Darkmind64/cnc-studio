@@ -113,8 +113,10 @@ def run(engine):
             add(WARN, T("Zéro pièce non réglé depuis la connexion : ",
                         "Work zero not set since the connection: ")
                 + " ".join(missing),
-                T("Le zéro mémorisé par la machine sera utilisé.",
-                  "The zero stored in the machine will be used."))
+                T("Le zéro mémorisé par la machine sera utilisé. Pour le "
+                  "refaire : Régler, Déplacer, machine à l'arrêt.",
+                  "The zero stored in the machine will be used. To set it "
+                  "again: Set up, Move, with the machine still."))
         else:
             add(OK, T("Zéro pièce réglé sur X, Y et Z",
                       "Work zero set on X, Y and Z"))
@@ -161,7 +163,10 @@ def run(engine):
     if not p.feedFirst:
         add(BLOCK, T("Aucune vitesse d'avance avant la première coupe",
                      "No feed before the first cut"),
-            T("Il manque un mot F.", "An F word is missing."))
+            T("Dans Préparer, Programme, ajoutez par exemple F300 à la fin de "
+              "la première ligne G1, puis « Appliquer les modifications ».",
+              "In Prepare, Program, add for example F300 at the end of the "
+              "first G1 line, then “Apply the changes”."))
     machine = engine.library.machine()
     rpm = number("30") or (machine and machine["rpm"])
     if not p.spindleFirst:

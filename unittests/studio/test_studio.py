@@ -665,6 +665,62 @@ class Studio(unittest.TestCase):
         jog.setStep(1.0)
         w.setTouch(False)
 
+    def test_9r_shape_runs_in_the_air(self):
+        """The trial of the sheet: a shape, three zeros, pause, STOP"""
+        w, e = self.w, self.e
+        e.library.setMachine("cubiko")
+        self.connect()
+        for name in ("SimpleRectangle", "SimpleLine", "SimpleArc"):
+            e.gcode.init()
+            e.previewTool(e.tools[name])
+            e.keepPreview()
+            self.assertTrue(e.path.feedFirst, name)
+            e.undo()
+            e.redo()
+            self.assertTrue(e.path.feedFirst, name)
+        e.gcode.init()
+        e.previewTool(e.tools["SimpleRectangle"])
+        e.keepPreview()
+        code = [str(s).lower() for b in e.gcode.blocks for s in b]
+        moves = [s for s in code if s.startswith("g0 ")]
+        self.assertIn("z", moves[0])  # up before the first move
+        self.assertEqual(sum("f" in s for s in code
+                             if s.startswith("g1")), 1)
+        feed = CNC.vars["cutfeed"]
+        self.assertGreater(feed, 0)
+        e.zeroed.clear()
+        for k, b in enumerate(w.setup.zeros):
+            w.setup.update_()
+            self.assertTrue(wait(b.isEnabled))
+            b.click()
+            self.assertTrue(b.text().endswith("✓"))
+            self.assertTrue(wait(lambda: idle(w) and abs(
+                CNC.vars["w" + "xyz"[k]]) < 0.01))
+        self.assertEqual(e.zeroed, set("xyz"))
+        found = [r for r in preflight.run(e) if r[0] == "block"
+                 and "G92" not in r[1]]
+        self.assertEqual([r for r in found if "course" not in r[1]
+                          and "travel" not in r[1]], [])
+        done = []
+        e.sig.finished.connect(done.append)
+        e.start()
+        self.assertTrue(wait(lambda: done, 60))
+        self.assertEqual((done, self.failures), ([True], []))
+
+    def test_9s_drill_asks_for_its_values(self):
+        e = self.e
+        tool = e.tools["SimpleDrill"]
+        for k in ("depth", "peck", "drillFeed"):
+            tool[k] = ""
+        self.assertFalse(e.previewTool(tool))
+        self.assertEqual(len(self.failures), 1)
+        self.failures.clear()
+        tool["depth"], tool["peck"], tool["drillFeed"] = -2.0, 1.0, 100.0
+        self.assertTrue(e.previewTool(tool))
+        self.assertTrue(e.path.feedFirst)
+        self.assertEqual(self.failures, [])
+        e.cancelPreview()
+
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library
         c = library.starters()[0]

@@ -69,6 +69,10 @@ TOOLS = {
 NEEDS_CV = {"Adaptive"}
 
 
+# An empty value here crashes the tool or never ends
+REQUIRED = {"SimpleDrill": ("depth", "peck", "drillFeed")}
+
+
 def info(tool):
     """category, needs selection, name, text of a tool of the engine"""
     e = TOOLS.get(tool.name)
