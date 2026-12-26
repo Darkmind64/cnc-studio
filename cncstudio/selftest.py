@@ -19,6 +19,9 @@ def extras(w):
     from .window import qr
     for kind in sounds.NOTES:
         assert os.path.getsize(sounds.make(kind)) > 5000
+    from . import art
+    for name in art.ART:
+        assert not art.picture(name).grab().toImage().allGray(), name
     assert qr("http://192.168.1.20:8765/0123456789/").width() > 150
     w.phone.set_(True)
     got = []

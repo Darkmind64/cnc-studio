@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QSpinBox,
 
 import Utils
 
-from . import library, passes, theme, touch
+from . import art, library, passes, theme, touch
 from .dialogs import cutterBox
 from .i18n import N, T
 from .widgets import Duo, Panel, button, card, clear, label, number, row
@@ -221,7 +221,8 @@ class CircuitTab(Panel):
             b.setEnabled(not e.running)
             self.list.addWidget(card(
                 row((label(p.title, h=2), 1), s),
-                row((label(p.cutter["name"], soft=True), 1), b)))
+                row(art.cutterPicture(p.cutter),
+                    (label(p.cutter["name"], soft=True), 1), b)))
         for text in getattr(self, "notes", []):
             self.list.addWidget(label(text))
         first = self.passes[0]

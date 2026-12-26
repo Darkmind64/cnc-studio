@@ -5,9 +5,9 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QListWidgetItem, QSpinBox,
                                QVBoxLayout, QWidget)
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 
-from . import library
+from . import art, library
 from . import messages
 from .i18n import N, T
 from .library import grbl
@@ -230,7 +230,8 @@ class Cutters(Dialog):
         lay.addLayout(body, 1)
         left = QVBoxLayout()
         self.list = QListWidget()
-        self.list.setMinimumWidth(270)
+        art.icons(self.list)
+        self.list.setMinimumWidth(290)
         self.list.currentItemChanged.connect(lambda *_a: self.show_())
         left.addWidget(self.list, 1)
         left.addWidget(row(button(T("Ajouter", "Add"), self.add),
@@ -244,9 +245,10 @@ class Cutters(Dialog):
         form.setSpacing(8)
         body.addWidget(box, 1)
         self.name = QLineEdit()
-        self.kind = QComboBox()
+        self.kind = art.icons(QComboBox())
         for k, text in library.kinds().items():
-            self.kind.addItem(text, k)
+            self.kind.addItem(art.icon(library.cutter(
+                "", k, .2 if k == library.VBIT else 2.0, 40)), text, k)
         self.kind.currentIndexChanged.connect(
             lambda _i: self.angle.setEnabled(
                 self.kind.currentData() == library.VBIT))
@@ -261,6 +263,13 @@ class Cutters(Dialog):
             stepz=number(1, 0.01, 50, 2, 0.1),
             rpm=number(0, 0, 100000, 0, 500, T(" tr/min", " rpm")))
         self.angle = self.w["angle"]
+        self.picture = art.cutterPicture(self.lib.cutter(),
+                                         QSize(330, 76), True)
+        form.addRow(self.picture)
+        self.kind.currentIndexChanged.connect(lambda _i: self.draw())
+        self.flutes.valueChanged.connect(lambda _v: self.draw())
+        for key in ("diameter", "angle"):
+            self.w[key].valueChanged.connect(lambda _v: self.draw())
         form.addRow(T("Nom", "Name"), self.name)
         form.addRow(T("Type", "Type"), self.kind)
         for key, text in (
@@ -291,7 +300,7 @@ class Cutters(Dialog):
         self.loading = True
         self.list.clear()
         for c in self.lib.cutters:
-            self.list.addItem(c["name"])
+            self.list.addItem(QListWidgetItem(art.icon(c), c["name"]))
             if c["name"] == select:
                 self.list.setCurrentRow(self.list.count() - 1)
         if self.list.currentRow() < 0:
@@ -313,6 +322,12 @@ class Cutters(Dialog):
         for k, w in self.w.items():
             w.setValue(c[k])
         self.angle.setEnabled(c["kind"] == library.VBIT)
+
+    def draw(self):
+        """The cutter as typed, before it is saved"""
+        self.picture.set_(art.cutter(library.cutter(
+            "", self.kind.currentData(), self.w["diameter"].value(),
+            self.angle.value(), self.flutes.value()), 330, 76, True))
 
     def free(self, name, but=None):
         used = {c["name"] for c in self.lib.cutters if c is not but}
@@ -370,13 +385,14 @@ class Cutters(Dialog):
 
 def cutterBox(engine, name=None, changed=None):
     """A list of the cutters of the library"""
-    w = QComboBox()
+    w = art.icons(QComboBox())
 
     def fill(select=None):
         w.blockSignals(True)
         select = select or w.currentText() or name
         w.clear()
-        w.addItems([c["name"] for c in engine.library.cutters])
+        for c in engine.library.cutters:
+            w.addItem(art.icon(c), c["name"])
         w.setCurrentIndex(max(0, w.findText(select or "")))
         w.blockSignals(False)
     w.refill = fill

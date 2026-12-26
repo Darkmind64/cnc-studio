@@ -2,21 +2,22 @@
 """Prepare: tools, program, printed circuit."""
 import os
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
-                               QLineEdit, QListWidget, QListWidgetItem,
+                               QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
                                QPlainTextEdit, QStackedWidget, QTabWidget,
                                QVBoxLayout, QWidget)
 
 import Utils
 from CNC import CNC
 
-from . import catalog, touch
+from . import art, catalog, touch
 from .circuit import CircuitTab
 from .dialogs import Cutters, cutterBox
 from .i18n import N, T
-from .widgets import Duo, Panel, button, card, clear, label, number, row
+from .widgets import (Duo, Panel, Row, button, card, clear, label, number,
+                      row)
 
 
 class ToolForm(Panel):
@@ -28,8 +29,20 @@ class ToolForm(Panel):
         self.back = back
         self.add(row(button(T("‹ Tous les outils", "‹ All the tools"),
                             self.leave, flat=True), None))
-        self.title = self.add(label(h=1))
-        self.text = self.add(label(soft=True))
+        self.title, self.text = label(h=1), label(soft=True)
+        self.picture = art.picture("", QSize(108, 72))
+        head = QWidget()
+        lay = QHBoxLayout(head)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(12)
+        texts = QVBoxLayout()
+        texts.setSpacing(4)
+        for w in (self.title, self.text):
+            texts.addWidget(w)
+        texts.addStretch(1)
+        lay.addWidget(self.picture, 0, Qt.AlignmentFlag.AlignTop)
+        lay.addLayout(texts, 1)
+        self.add(head)
         self.sel = self.add(label())
         self.box = QWidget()
         self.form = QFormLayout(self.box)
@@ -52,6 +65,7 @@ class ToolForm(Panel):
         _cat, self.needs, name, text = catalog.info(tool)
         self.title.setText(name)
         self.text.setText(text)
+        self.picture.set_(art.scene(tool.name))
         for k, v in (values or {}).items():
             tool[k] = v
         while self.form.rowCount():
@@ -241,7 +255,6 @@ class ToolsTab(QStackedWidget):
             return "".join(c for c in unicodedata.normalize("NFD", s.lower())
                            if unicodedata.category(c) != "Mn")
         clear(self.list)
-        wide = self.width() > 700
         find = plain(self.search.text()).split()
         rows = {}
         for tool in self.engine.tools.pluginList():
@@ -259,22 +272,13 @@ class ToolsTab(QStackedWidget):
             for name, text, tool in sorted(
                     rows[key], key=lambda r: order.index(r[2].name)
                     if r[2].name in order else 999):
-                b = button("", lambda t=tool: self.open(t), name="row")
-                lay = QVBoxLayout(b)
-                lay.setContentsMargins(10, 7, 10, 7)
-                lay.setSpacing(1)
-                a, d = label(name, wrap=False), label(text, soft=True)
+                a, d = label(name), label(text, soft=True)
                 f = a.font()
                 f.setBold(True)
                 a.setFont(f)
-                for w in (a, d):
-                    w.setAttribute(
-                        Qt.WidgetAttribute.WA_TransparentForMouseEvents)
-                    lay.addWidget(w)
+                b = Row(lambda t=tool: self.open(t), art.picture(tool.name),
+                        a, d)
                 b.setAccessibleName(name)
-                b.setFixedHeight(66 if touch.on() and wide else
-                                 86 if touch.on() else
-                                 76 if len(text) > 50 else 58)
                 self.list.addWidget(b)
         if not rows:
             self.list.addWidget(label(T("Aucun outil trouvé.",

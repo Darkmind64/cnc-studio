@@ -3,7 +3,7 @@
 import time
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QSize, QEvent, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QProgressBar,
@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
 import Utils
 from CNC import CNC, WCS
 
-from . import messages, theme
+from . import art, library, messages, theme
 from .i18n import N, T
 from .macros import MacroTab
 from .resume import cuts, locate
@@ -761,8 +761,11 @@ class Machining(Panel):
         self.nextText = label()
         self.nextButton = button(T("Afficher ce passage", "Show this pass"),
                                  self.goNext, primary=True)
+        self.nextCutter = art.cutterPicture(library.starters()[0],
+                                            QSize(240, 56), True)
         self.nextCard = card(
             label(T("Passage terminé", "Pass done"), h=2), self.nextText,
+            row(self.nextCutter, None),
             row(self.nextButton, None))
         self.where = label()
         self.where.setFont(self.line.font())
@@ -853,6 +856,7 @@ class Machining(Panel):
         p = circuit.next() if circuit.passes and complete else None
         self.nextCard.setVisible(p is not None)
         if p:
+            self.nextCutter.set_(art.cutter(p.cutter, 240, 56, True))
             self.nextText.setText(T(
                 f"Suivant : {p.title}, avec « {p.cutter['name']} ». Arrêtez "
                 "la broche avant de changer l'outil.",

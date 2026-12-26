@@ -25,6 +25,7 @@ from GCode import Block  # noqa: E402
 from cncstudio import awake, catalog, messages, preflight, touch  # noqa: E402
 from cncstudio import autostart, macros, passes, recent  # noqa: E402
 from cncstudio import resume, sounds, updater  # noqa: E402
+from cncstudio.dialogs import Cutters  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
 from cncstudio.toolpath import Toolpath  # noqa: E402
@@ -1405,6 +1406,33 @@ class Studio(unittest.TestCase):
             "G21G90", "M3S1000", "G1X900F100"))
         self.assertIn("inconnues" if french else "unknown", program(
             "G21G90", "M3S1000", "G1X9F100", "M150"))
+
+    def testPictures(self):
+        """Each tool and each cutter has its picture, valid and not empty"""
+        from PySide6.QtCore import QByteArray, QSize
+        from PySide6.QtSvg import QSvgRenderer
+        from cncstudio import art, library
+        self.assertEqual(set(catalog.TOOLS) - catalog.HIDDEN, set(art.ART))
+        for name in art.ART:
+            self.assertNotIn("nan", art.scene(name))
+            pic = art.render(art.scene(name), art.W, art.H, QSize(72, 48))
+            self.assertFalse(pic.toImage().allGray(), name)
+        for kind in library.kinds():
+            for d in 0.01, 0.1, 1, 3.175, 6, 100:
+                for angle in 0, 5, 20, 90, 179:
+                    for flutes in 1, 12:
+                        c = library.cutter("", kind, d, angle, flutes)
+                        body = art.cutter(c, 330, 76, True)
+                        self.assertLess(len(body), 30000)
+                        self.assertTrue(QSvgRenderer(QByteArray((
+                            '<svg xmlns="http://www.w3.org/2000/svg">'
+                            f"{body}</svg>").encode())).isValid())
+        d = Cutters(self.w.engine, self.w)
+        d.show()
+        before = d.picture.grab().toImage()
+        d.w["diameter"].setValue(2.5)
+        self.assertNotEqual(before, d.picture.grab().toImage())
+        d.close()
 
 
 if __name__ == "__main__":

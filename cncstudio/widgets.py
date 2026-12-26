@@ -58,6 +58,34 @@ class Dialog(QDialog):
         return super().exec()
 
 
+class Row(QPushButton):
+    """A wide button made of a picture and texts, as high as they need"""
+
+    def __init__(self, slot, *items):
+        super().__init__()
+        self.setAutoDefault(False)
+        self.setObjectName("row")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(8, 7, 10, 7)
+        lay.setSpacing(11)
+        texts = QVBoxLayout()
+        texts.setSpacing(1)
+        lay.addWidget(items[0])
+        lay.addLayout(texts, 1)
+        texts.addStretch(1)
+        for w in items[1:]:
+            w.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+            texts.addWidget(w)
+        texts.addStretch(1)
+        self.clicked.connect(lambda *_a: slot())
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        high = self.layout().heightForWidth(self.width())
+        if high != self.height():
+            self.setFixedHeight(high)
+
+
 def button(text, slot=None, name="", icon="", primary=False, flat=False,
            checkable=False, tip=""):
     b = (Press if name in PRESS else QPushButton)(text)
