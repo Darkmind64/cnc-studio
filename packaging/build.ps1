@@ -18,6 +18,7 @@ VSVersionInfo(
 function Check { if ($LASTEXITCODE) { throw "failed ($LASTEXITCODE)" } }
 $ErrorActionPreference = "Continue"
 & $Python -m PyInstaller --noconfirm --log-level WARN --distpath dist --workpath build packaging\cncstudio.spec; Check
+& $Python packaging\manifest.py "dist\CNC Studio"; Check
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" | Where-Object { Test-Path $_ } | Select-Object -First 1
 & $iscc /Qp "/DVersion=$version" packaging\installer.iss; Check
 # The portable version keeps its settings beside the program

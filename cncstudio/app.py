@@ -6,6 +6,14 @@ from . import APP, __version__
 from .bootstrap import load
 
 
+def ready():
+    """Loads the libraries: a file missing or blocked shows here"""
+    import numpy  # noqa: F401
+    import PySide6.QtOpenGLWidgets  # noqa: F401
+    import PySide6.QtWidgets  # noqa: F401
+    import shapely  # noqa: F401
+
+
 def output():
     """Without a console, messages and errors go to a file"""
     if sys.stdout is None or sys.stderr is None:
@@ -46,6 +54,15 @@ def main(argv=None):
         from .selftest import run
         sys.exit(run(app, w, argv[argv.index("--selftest") + 1:]))
     w.updater.start()
+    if "--update-failed" in argv:
+        from .i18n import T
+        QTimer.singleShot(500, lambda: w.tell(T(
+            "La mise à jour n'a pas pu remplacer les fichiers. La version "
+            f"{__version__} est restée en place. Un antivirus bloque peut-"
+            "être un fichier : réessayez dans quelques minutes.",
+            "The update could not replace the files. Version "
+            f"{__version__} is still there. An antivirus may hold a file: "
+            "try again in a few minutes.")))
     if startup:
         from .autostart import Connector
         w.connector = Connector(w)
