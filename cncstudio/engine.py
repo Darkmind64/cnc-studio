@@ -17,7 +17,7 @@ from CNC import CNC, WCS
 from Sender import Sender, NOT_CONNECTED
 from ToolsPage import Tools
 
-from . import catalog, library
+from . import autostart, catalog, library
 from .i18n import T
 from .library import Library
 from .resume import Memory, job
@@ -130,6 +130,7 @@ class Engine(Sender):
         self.options = ""       # build options GRBL reports with $I
         self._homing = None     # [start, status reports to wait for]
         self._reports = 0
+        self.unknown = None     # connection without an answer so far
         self.recent = deque(maxlen=80)
         self.library = Library(self)
         self.memory = Memory(self)
@@ -382,7 +383,10 @@ class Engine(Sender):
             address = self.simulator.url
         self.homed, self.spaces, self.options = False, {}, ""
         self._homing = None
+        self.unknown = None
         self.open(address, baud)
+        if not self.simulator:
+            self.unknown = self._reports, (device, baud, controller)
         self.sendGCode("$$")
         self.mcontrol.viewBuild()
         Utils.addSection("Connection")
@@ -766,6 +770,10 @@ class Engine(Sender):
             self.feed()
         except Exception:
             Utils.addException()
+        if self.unknown and self.connected() \
+                and self._reports > self.unknown[0]:
+            autostart.remember(*self.unknown[1])  # it answers
+            self.unknown = None
         if self._homing:
             self._checkHoming(now)
         if self.waiting:

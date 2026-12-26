@@ -63,9 +63,9 @@ def main(argv=None):
             "The update could not replace the files. Version "
             f"{__version__} is still there. An antivirus may hold a file: "
             "try again in a few minutes.")))
-    if startup:
-        from .autostart import Connector
-        w.connector = Connector(w)
+    from . import autostart
+    if startup or autostart.wanted():
+        w.connector = autostart.Connector(w)
     if w.engine.library.machine() is None:
         QTimer.singleShot(300, w.chooseMachine)
     if len(argv) > 1 and os.path.isfile(argv[1]):

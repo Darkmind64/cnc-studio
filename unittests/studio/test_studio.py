@@ -1375,13 +1375,48 @@ class Studio(unittest.TestCase):
         self.assertFalse(d.startup.isChecked())
         self.assertGreater(qr("http://192.168.1.20:8765/ab/").width(), 150)
         self.e.close()
-        Utils.setStr("Connection", "port", "/dev/none")
-        c = autostart.Connector(w)
-        self.assertTrue(c.timer.isActive())  # waits for the port
-        c.left = 0
-        c.look()
-        self.assertFalse(c.timer.isActive())
+        # it answered: remembered, the simulated machine never is
+        self.assertEqual(autostart.last()[0], self.sim.url)
+        find, ch = autostart.find, "1A86:7523:"
+        self.assertEqual(find("COM5", ch, {"COM5": ch, "COM6": ch}), "COM5")
+        self.assertIsNone(find("COM5", ch, {"COM7": ch}))
+        own = "2341:0043:7583"
+        self.assertEqual(find("COM5", own, {"COM5": ch, "COM7": own}),
+                         "COM7")
+        self.assertEqual(find("COM5", "", {"COM5": ch}), "COM5")
+        self.assertIsNone(find("COM5", ch, {"COM5": "0483:5740:12"}))
+        self.assertIsNone(find("COM5", ch, {"COM6": ch, "COM7": ch}))
+        self.assertIsNone(find("COM5", own, {"COM6": own, "COM7": own}))
+        self.assertIsNone(find("COM5", "", {"COM6": ""}))
+        real = autostart.devices
+        self.addCleanup(setattr, autostart, "devices", real)
+        autostart.devices = lambda: {}
+        c = w.connector = autostart.Connector(w)
+        self.addCleanup(setattr, w, "connector", None)
+        self.assertTrue(c.timer.isActive())  # waits for the machine
         self.assertFalse(self.e.connected())
+        autostart.devices = lambda: {self.sim.url: ""}
+        c.look()
+        self.assertTrue(self.e.connected())
+        self.assertFalse(c.timer.isActive())
+        self.assertTrue(wait(lambda: idle(w)))
+        w.connect_()  # disconnected by the user: left so
+        self.assertFalse(self.e.connected())
+        self.assertFalse(c.timer.isActive())
+        # held by another program: a few tries, then it gives up
+        old = self.e.openPort
+
+        def held(*_a):
+            raise OSError("busy")
+        self.e.openPort = held
+        try:
+            c = autostart.Connector(w)
+            for _i in range(c.TRIES):
+                c.look()
+        finally:
+            del self.e.openPort
+        self.assertEqual(self.e.openPort, old)
+        self.assertFalse(c.timer.isActive())
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library

@@ -240,9 +240,9 @@ class Settings(Dialog):
         self.startup.setEnabled(autostart.possible())
         form.addRow(T("Au démarrage", "At start"), self.startup)
         form.addRow("", label(T(
-            "La machine se connecte sur le dernier port. Aucun mouvement "
-            "n'est lancé.", "The machine is connected on the last port. No "
-            "move is started."), soft=True))
+            "La dernière machine se connecte seule. Aucun mouvement n'est "
+            "lancé.", "The last machine is connected by itself. No move is "
+            "started."), soft=True))
         form = page(T("Alertes", "Alerts"))
         self.update_ = QCheckBox(T("Chercher les mises à jour chaque jour",
                                    "Look for updates every day"))
@@ -266,6 +266,14 @@ class Settings(Dialog):
                                       self.choose)))
         self.limits = label()
         self.bLimits = button("", self.setLimits)
+        self.auto = QCheckBox(T("Se connecter seul à la dernière machine",
+                                "Connect by itself to the last machine"))
+        self.auto.setChecked(autostart.wanted())
+        self.auto.setToolTip(T(
+            "Au lancement, dès qu'elle est branchée. Aucun mouvement n'est "
+            "lancé.", "At start, as soon as it is plugged in. No move is "
+            "started."))
+        form.addRow(T("Connexion", "Connection"), self.auto)
         self.rLimits = row((self.limits, 1), self.bLimits)
         form.addRow(T("Limites logicielles", "Soft limits"), self.rLimits)
         self.showLimits()
@@ -331,6 +339,9 @@ class Settings(Dialog):
         Utils.setBool("Studio", "touchfull", self.full.isChecked())
         Utils.setBool("Studio", "update", self.update_.isChecked())
         autostart.set_(self.startup.isChecked())
+        Utils.setBool("Studio", "autoconnect", self.auto.isChecked())
+        if not self.auto.isChecked() and self.window_.connector:
+            self.window_.connector.stop()
         Utils.setBool("Studio", "sound", self.sound.isChecked())
         Utils.setBool("Studio", "notice", self.big.isChecked())
         self.window_.setTouch(self.ui.currentData())
@@ -524,6 +535,7 @@ class Window(QMainWindow):
         touch.main = self
         self.touch = self.compact = self.viewing = False
         self.leaving = False
+        self.connector = None  # looks for the last machine
         self.page = 0
         self.before = None  # the mouse window: size, maximized
         theme.apply(app, self, self.dark)
@@ -997,6 +1009,9 @@ class Window(QMainWindow):
 
     def connect_(self):
         e = self.engine
+        looking = self.connector and self.connector.timer.isActive()
+        if looking:
+            self.connector.stop()
         if e.connected():
             if e.running and not messages.ask(self, APP, T(
                     "Un programme est en cours. L'arrêter et se déconnecter ?",
@@ -1006,6 +1021,8 @@ class Window(QMainWindow):
             e.close()
         else:
             Connect(e, self).exec()
+            if looking and not e.connected():
+                self.connector.timer.start()
 
     def start(self):
         e = self.engine
