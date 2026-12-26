@@ -16,7 +16,7 @@ from .bootstrap import ROOT
 FAKE = os.path.join(ROOT, "tests", "fake", "fake-grbl.py")
 SETTINGS = {13: 0, 20: 0, 22: 1, 23: 3, 30: 10000, 32: 0, 110: 2000, 111: 2000,
             112: 500, 130: 300, 131: 200, 132: 60}
-EXTRA = '''
+EXTRA = r'''
 g92 = [0.0, 0.0, 0.0]
 
 
@@ -62,7 +62,8 @@ def execute_line(line):
         SIM.settings[int(key)] = float(value)
         return "ok"
     if line == "$I":
-        say("[VER:1.1h.20190830:]")
+        say("[VER:1.1h.20190830:]" if SIM.light is None else
+            "[VER:V44.2.20250822:]")
         say("[OPT:V" + ("Z" if SIM.positive else "") + ",15,128]")
         return "ok"
     if line.startswith("$H"):
@@ -85,6 +86,30 @@ def execute_line(line):
         say(f"[PRB:{fmt(pos)}:1]")
         return "ok"
     return _execute_line(line)
+
+
+def realtime(c):
+    global state
+    ov = SIM.ov
+    if c in b"\x90\x91\x92\x93\x94":
+        ov[0] = max(10, min(200, 100 if c == b"\x90" else ov[0] + {
+            0x91: 10, 0x92: -10, 0x93: 1, 0x94: -1}[c[0]]))
+    elif c in b"\x95\x96\x97":
+        ov[1] = {0x95: 100, 0x96: 50, 0x97: 25}[c[0]]
+    elif c in b"\xa2\xa3" and SIM.light is not None:
+        SIM.light.append(c == b"\xa3")
+    elif c == b"~" and state == "Door:0":
+        SIM.started = tuple(ov)
+        state = "Run" if planner or current else "Idle"
+    else:
+        if c == b"\x18":
+            ov[:] = [100, 100, 100]
+        elif c == b"?" and SIM.door and state in ("Run", "Hold:0", "Idle"):
+            state = "Door:1"
+        elif c == b"?" and not SIM.door and state == "Door:1":
+            state = "Door:0"
+        return _realtime(c)
+    return True
 
 
 def _execute_line(line):'''
@@ -136,6 +161,9 @@ class Simulator:
     def __init__(self, port=0):
         self.settings = dict(SETTINGS)
         self.positive = False  # zero of X and Y at the switches
+        self.ov = [100, 100, 100]
+        self.door = False   # the cover is open
+        self.light = None   # changes of the light, for a machine with one
         self.contact = False  # the plate touches the tool
         with open(FAKE, encoding="utf-8") as f:
             src = f.read()
@@ -143,8 +171,10 @@ class Simulator:
         status = "|WCO:{fmt(wco)}>"
         if src.count(head) != 1 or status not in src:
             raise RuntimeError("fake-grbl.py changed")
+        src = src.replace("\ndef realtime(c):", "\ndef _realtime(c):")
         src = src.replace(head, EXTRA).replace(
-            status, "|WCO:{fmt(wco)}|Ov:100,100,100"
+            status, "|WCO:{fmt(wco)}"
+            "|Ov:{','.join(map(str, SIM.ov))}"
             "{'|Pn:P' if SIM.contact else ''}>")
         for old, new in (
                 ('    wco = offsets[modes["wcs"]]\n', "    wco = offset()\n"),
@@ -178,6 +208,9 @@ class Simulator:
         """Same travel, spindle and switches as a machine of the library"""
         self.settings = dict(SETTINGS)
         self.positive = True  # as the Genmitsu machines
+        if machine and machine["id"] == "cubiko":
+            self.light = []
+            self.settings.update({43: 147.3, 44: 108.4, 103: 177.777})
         if machine:
             self.settings.update({
                 22: int(machine["homing"] is not False),

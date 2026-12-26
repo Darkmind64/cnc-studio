@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox,
 import Utils
 from CNC import CNC
 
-from . import (APP, __version__, autostart, awake, messages, phone, preflight,
+from . import (APP, __version__, autostart, awake, lamp, messages, phone, preflight,
                recent, sounds, theme, touch, transfer)
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
@@ -35,7 +35,8 @@ def stateText(state):
         "Jog": T("Déplacement", "Moving"), "Hold": T("En pause", "On hold"),
         "Home": T("Prise d'origine", "Homing"),
         "Alarm": T("Alarme", "Alarm"), "ALARM": T("Alarme", "Alarm"),
-        "Door": T("Porte ouverte", "Door open"),
+        "Door": T("Capot refermé", "Cover closed") if state == "Door:0"
+        else T("Capot ouvert", "Cover open"),
         "Check": T("Vérification", "Check"), "Sleep": T("Veille", "Asleep"),
         "Tool": T("Changement d'outil", "Tool change"),
         "Connected": T("Connexion", "Connecting"),
@@ -250,11 +251,19 @@ class Settings(Dialog):
         self.sound = QCheckBox(T("Son à la fin, pour une alarme ou une pause",
                                  "Sound at the end, for an alarm or a pause"))
         self.sound.setChecked(sounds.enabled())
+        self.lamp = QCheckBox(T("Éclairage de la machine (Cubiko)",
+                                "Light of the machine (Cubiko)"))
+        self.lamp.setToolTip(T(
+            "Il s'allume à la connexion et clignote à la fin, pour une pause "
+            "ou une alarme.", "It turns on at the connection and blinks at "
+            "the end, for a pause or an alarm."))
+        self.lamp.setChecked(lamp.signals())
         self.big = QCheckBox(T("Message en grand", "Large message"))
         self.big.setChecked(Utils.getBool("Studio", "notice", True))
         form.addRow(T("Signaler", "Signal"), self.sound)
         form.addRow("", row(self.big, None, button(
             T("Écouter", "Listen"), lambda: sounds.play("done", True))))
+        form.addRow("", self.lamp)
         form.addRow(T("Mises à jour", "Updates"), self.update_)
         form.addRow("", row(button(T("Vérifier maintenant", "Check now"),
                                    self.checkNow), None))
@@ -344,6 +353,7 @@ class Settings(Dialog):
             self.window_.connector.stop()
         Utils.setBool("Studio", "sound", self.sound.isChecked())
         Utils.setBool("Studio", "notice", self.big.isChecked())
+        Utils.setBool("Studio", "lamp", self.lamp.isChecked())
         self.window_.setTouch(self.ui.currentData())
 
     KIND = "CNC Studio (*.cncstudio)"
@@ -505,6 +515,8 @@ class Menu(Dialog):
                 ("theme", T("Thème clair", "Light theme") if w.dark
                  else T("Thème sombre", "Dark theme"),
                  lambda: w.setDark(not w.dark), True),
+                *([("lamp", T("Éclairage", "Light"), w.lamp.toggle, True)]
+                  if w.lamp.known else []),
                 ("gear", T("Réglages", "Settings"),
                  lambda: Settings(w).exec(), True),
                 ("download", T("Mise à jour", "Update"),
@@ -540,6 +552,7 @@ class Window(QMainWindow):
         self.before = None  # the mouse window: size, maximized
         theme.apply(app, self, self.dark)
         self.engine = e = Engine()
+        self.lamp = lamp.Lamp(self.engine)
         self.setAcceptDrops(True)
         self.resize(1360, 860)
         self.setMinimumSize(*self.least())
@@ -602,7 +615,7 @@ class Window(QMainWindow):
         split.setSizes([920, 440])
         split.setCollapsible(1, False)
         lay.addWidget(split, 1)
-        self.notice = Notice(split)
+        self.notice = Notice(split, self.lamp)
         self.watcher = Watcher(e, self.notice)
         self.phone = phone.Phone(e)
         self.phone.set_(phone.enabled())
@@ -800,7 +813,12 @@ class Window(QMainWindow):
                             tip=T("Annuler", "Undo"))
         self.bRedo = button("", e.redo, icon="redo", flat=True,
                             tip=T("Rétablir", "Redo"))
-        for b in (self.bUndo, self.bRedo, self.bSave, self.bOpen,
+        self.bLamp = button("", self.lamp.toggle, icon="lamp", flat=True,
+                            checkable=True, tip=T("Éclairage de la machine",
+                                                  "Light of the machine"))
+        self.lamp.changed.connect(self.showLamp)
+        self.showLamp()
+        for b in (self.bUndo, self.bRedo, self.bSave, self.bOpen, self.bLamp,
                   button("", lambda: self.setDark(not self.dark),
                          icon="theme", flat=True,
                          tip=T("Thème clair ou sombre",
@@ -809,6 +827,10 @@ class Window(QMainWindow):
                          flat=True, tip=T("Réglages", "Settings"))):
             lay.addWidget(b)
         return bar
+
+    def showLamp(self):
+        self.bLamp.setVisible(self.lamp.known)
+        self.bLamp.setChecked(self.lamp.on)
 
     def viewBar(self):
         bar = QWidget()
@@ -1113,7 +1135,8 @@ class Window(QMainWindow):
         paused = e._pause
         self.bGo.setText(T("Reprendre", "Resume") if paused
                          else T("Démarrer", "Start"))
-        self.bGo.setEnabled(paused or e.free())
+        self.bGo.setEnabled(e.free() and not paused
+                            or paused and not e.ajar() and not e.soft)
         self.tState.setText(self.state.text())
         self.tState.setStyleSheet(f"color: {col}")
         self.readout.setVisible(self.touch and ok)
@@ -1127,7 +1150,15 @@ class Window(QMainWindow):
     def showBanner(self, ok, main):
         e = self.engine
         text, hint = "", False
-        if ok and main in ("Alarm", "ALARM"):
+        if ok and main == "Door":
+            text = T("Capot ouvert : la machine est arrêtée. Refermez-le, "
+                     "puis appuyez sur Reprendre.",
+                     "Cover open: the machine is stopped. Close it, then "
+                     "press Resume.") if e.ajar() else T(
+                "Capot refermé. Appuyez sur Reprendre quand vos mains sont "
+                "dégagées.", "Cover closed. Press Resume once your hands "
+                "are clear.")
+        elif ok and main in ("Alarm", "ALARM"):
             from controllers._GenericGRBL import ERROR_CODES
             why = ERROR_CODES.get(CNC.vars["state"], "")
             text = T("Machine en alarme. ", "Machine in alarm. ") + why
@@ -1148,6 +1179,7 @@ class Window(QMainWindow):
             text = e._msg
         alarm = main in ("Alarm", "ALARM")
         self.bannerText.setText(text)
+        self.bannerButton.setVisible(main != "Door")
         self.bannerButton.setIcon(theme.icon("unlock") if alarm else QIcon())
         self.bannerButton.setText(T("Déverrouiller", "Unlock") if alarm
                                   else T("Palper Z", "Probe Z") if hint

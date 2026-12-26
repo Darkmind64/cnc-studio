@@ -14,9 +14,9 @@ from .widgets import button, label, row
 class Notice(QFrame):
     COLORS = {"done": "good", "wait": "warn", "alarm": "bad"}
 
-    def __init__(self, over):
+    def __init__(self, over, lamp):
         super().__init__(over.parentWidget())
-        self.over = over
+        self.over, self.lamp = over, lamp
         self.setObjectName("notice")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(30, 30, 30, 30)
@@ -36,6 +36,7 @@ class Notice(QFrame):
 
     def tell(self, kind, title, text=""):
         sounds.play(kind)
+        self.lamp.blink(kind)
         if not Utils.getBool("Studio", "notice", True):
             return
         c = theme.colors
@@ -79,14 +80,19 @@ class Watcher:
         now = e.hwState() if e.connected() else ""
         alarm = now in ("Alarm", "ALARM")
         # not the alarm a machine starts with
-        if alarm and self.before in ("Run", "Jog", "Home", "Hold"):
+        if alarm and self.before in ("Run", "Jog", "Home", "Hold", "Door"):
             self.notice.tell("alarm", T("Alarme", "Alarm"), T(
                 "La machine s'est arrêtée. Regardez ce qui l'a bloquée avant "
                 "de la déverrouiller.", "The machine has stopped. See what "
                 "blocked it before unlocking it."))
         self.before = now
         waits = e.waits()
-        if waits and not self.waited:
+        if waits and not self.waited and now == "Door":
+            self.notice.tell("wait", T("Capot ouvert", "Cover open"), T(
+                "La machine s'est arrêtée. Refermez le capot, puis appuyez "
+                "sur Reprendre.", "The machine has stopped. Close the cover, "
+                "then press Resume."))
+        elif waits and not self.waited:
             self.notice.tell("wait", T("Changez l'outil", "Change the tool")
                              if e._toolChange else
                              T("Le programme attend", "The program waits"),

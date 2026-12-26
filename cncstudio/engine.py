@@ -127,6 +127,8 @@ class Engine(Sender):
         self.aborted = False
         self.homed = False      # homing done since the connection
         self.spaces = {}        # axis: lowest and highest machine position
+        self.version = ""
+        self.soft = None        # a gentle resume, see resume()
         self.options = ""       # build options GRBL reports with $I
         self._homing = None     # [start, status reports to wait for]
         self._reports = 0
@@ -382,6 +384,7 @@ class Engine(Sender):
             self.simulator.like(self.library.machine())
             address = self.simulator.url
         self.homed, self.spaces, self.options = False, {}, ""
+        self.version, self.soft = "", None
         self._homing = None
         self.unknown = None
         self.open(address, baud)
@@ -403,6 +406,7 @@ class Engine(Sender):
         self.zeroed.clear()
         self.waiting, self.manual = None, False
         self.zCutter = None
+        self.endSoft()
         self.homed, self.spaces, self._homing = False, {}, None
         self.sig.state.emit()
 
@@ -706,14 +710,76 @@ class Engine(Sender):
         self.asked = True
         super().feedHold()
 
+    # The cover was opened: the machine stopped, spindle included. The one of
+    # the Cubiko moves again before the spindle is back to its speed, and the
+    # cutter breaks. So the feed is brought to its lowest first, and given
+    # back once the spindle turns.
+    SPINUP = 4.0  # seconds
+    SLOW = dict(Feed=10, Rapid=25)
+
+    def ajar(self):
+        """The cover is still open"""
+        return CNC.vars["state"] in ("Door:1", "Door:2", "Door")
+
     def resume(self, event=None):
+        if self.soft or self.ajar():
+            return
+        if self.hwState() == "Door" and self.running \
+                and self.mcontrol.has_override:
+            self.soft = dict(step="slow", until=time.time() + 2, before={
+                k: CNC.vars["_Ov" + k] for k in self.SLOW})
+            for k, v in self.SLOW.items():
+                self.setOverride(k, min(v, CNC.vars["_Ov" + k]))
+            self.sig.message.emit(T(
+                "Reprise en douceur, le temps que la broche reprenne sa "
+                "vitesse", "Gentle start, while the spindle gets back to its "
+                "speed"))
+            return
+        self.go()
+
+    def go(self):
         self.asked = False
         super().resume()
+
+    def endSoft(self):
+        """Feed and rapids as before, unless the user changed them"""
+        soft, self.soft = self.soft, None
+        if soft:
+            for k, v in soft["before"].items():
+                if CNC.vars["_Ov" + k] == min(self.SLOW[k], v):
+                    self.setOverride(k, v)
+
+    def _stepSoft(self, now):
+        s = self.soft
+        if not self.running or self._purge:
+            self.endSoft()
+        elif s["step"] == "slow":
+            if CNC.vars["OvFeed"] <= CNC.vars["_OvFeed"] \
+                    and CNC.vars["OvRapid"] <= CNC.vars["_OvRapid"]:
+                s.update(step="go", until=now + 5)
+                self.go()
+            elif self.ajar() or now > s["until"]:
+                self.endSoft()  # opened again, or no answer: still stopped
+                self.sig.message.emit(T(
+                    "La machine n'a pas ralenti : reprise annulée. Appuyez "
+                    "de nouveau sur Reprendre.",
+                    "The machine did not slow down: not started. Press "
+                    "Resume again."))
+        elif s["step"] == "go":
+            if self.hwState() == "Run":
+                s.update(step="wait", until=now + self.SPINUP)
+            elif now > s["until"]:
+                self.endSoft()
+        elif self.hwState() == "Door":
+            self.endSoft()
+        elif now > s["until"]:
+            self.endSoft()
 
     def waits(self):
         """The program itself waits for the user: tool change, M0"""
         return self.running and self.job == "program" and (
-            self._toolChange or self.hwState() == "Hold" and not self.asked
+            self._toolChange or self.hwState() == "Door"
+            or self.hwState() == "Hold" and not self.asked
             and not self._purge)
 
     def scanMap(self):
@@ -763,6 +829,8 @@ class Engine(Sender):
             text = str(line).strip()
             if text.startswith("[OPT:"):
                 self.options = text[5:-1]
+            elif text.startswith("[VER:"):
+                self.version = text[5:-1]
             if kind in self.KINDS:
                 self.recent.append(f"{self.KINDS[kind]}: {text}")
                 self.sig.log.emit(self.KINDS[kind], str(line).rstrip("\n"))
@@ -778,6 +846,8 @@ class Engine(Sender):
             self._checkHoming(now)
         if self.waiting:
             self._checkWaiting()
+        if self.soft:
+            self._stepSoft(now)
         if self.manual:
             # The reports tell when something else stopped it. GRBL built
             # without a variable speed always reports 0: then it is not seen
@@ -789,7 +859,8 @@ class Engine(Sender):
             self._turned = self._turned or turns
         if self._posUpdate:
             self._posUpdate = False
-            self._pause = "Hold" in CNC.vars["state"] or self._toolChange
+            self._pause = self.hwState() in ("Hold", "Door") \
+                or bool(self._toolChange)
             self.sig.state.emit()
         if self._gUpdate:
             self._gUpdate = False

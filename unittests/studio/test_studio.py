@@ -1801,6 +1801,96 @@ class Studio(unittest.TestCase):
             self.assertNotIn("nan", art.bench(m, 168, 112))
         art.bench(dict(id="own1", x=1, y=5000, z=1), 60, 44)
 
+    # --- 0.17.0
+    def testLamp(self):
+        from cncstudio import lamp
+        w, e = self.w, self.w.engine
+        e.close()
+        self.assertFalse(w.lamp.known)
+        self.connect()
+        wait(lambda: False, .3)
+        self.assertFalse(w.lamp.known)  # a plain GRBL never gets the bytes
+        sent, real = [], e.serial_write
+        e.serial_write = lambda d: (sent.append(d), real(d))[1]
+        try:
+            w.lamp.set_(True)
+            w.lamp.blink("alarm")
+            self.assertFalse([d for d in sent if d in (lamp.ON, lamp.OFF)])
+        finally:
+            del e.serial_write
+        e.close()
+        old = e.library.machineId
+        e.library.setMachine("cubiko")
+        try:
+            e.openPort("sim", 115200, "GRBL1")
+            self.assertTrue(wait(lambda: w.lamp.known))
+            seen = e.simulator.light
+            self.assertTrue(wait(lambda: seen == [True]))
+            self.assertTrue(w.bLamp.isChecked())
+            w.lamp.toggle()
+            self.assertTrue(wait(lambda: seen == [True, False]))
+            w.lamp.blink("wait")
+            self.assertTrue(wait(lambda: not w.lamp.timer.isActive()))
+            self.assertTrue(wait(lambda: len(seen) == 7))
+            self.assertEqual(seen[2:], [True, False, True, False, False])
+            Utils.setBool("Studio", "lamp", False)
+            w.lamp.blink("done")
+            self.assertFalse(w.lamp.timer.isActive())
+        finally:
+            Utils.setBool("Studio", "lamp", True)
+            e.close()
+            e.library.setMachine(old)
+        self.assertFalse(w.lamp.known)
+
+    def testCover(self):
+        """Stopped by the cover: resumed only once closed, and gently"""
+        self.connect()
+        w, e, sim = self.w, self.w.engine, self.sim
+        self.addCleanup(e.close)
+        self.addCleanup(setattr, sim, "door", False)
+        self.assertTrue(wait(lambda: idle(w)))
+
+        def cut():
+            e.gcode.init()
+            e.gcode.headerFooter()
+            e.gcode.addBlockFromString("a", "G21G90\nG1X0F60\n" + "\n".join(
+                f"G1X{60 * (i % 2)}" for i in range(1, 12)))
+            e.refresh()
+            e.start()
+            self.assertTrue(wait(lambda: e.hwState() == "Run"))
+        cut()
+        e.setOverride("Feed", 120)
+        self.assertTrue(wait(lambda: CNC.vars["OvFeed"] == 120))
+        sim.door = True
+        self.assertTrue(wait(lambda: e.ajar()))
+        self.assertTrue(wait(lambda: e._pause))
+        self.assertFalse(w.bGo.isEnabled())
+        e.resume()
+        self.assertIsNone(e.soft)
+        sim.door = False
+        self.assertTrue(wait(lambda: CNC.vars["state"] == "Door:0"))
+        self.assertTrue(wait(w.bGo.isEnabled))
+        w.bGo.click()
+        self.assertTrue(e.soft)
+        self.assertTrue(wait(lambda: e.hwState() == "Run"))
+        # already slow when it moved again, then as the user had it
+        self.assertEqual(sim.started, (10, 25, 100))
+        self.assertTrue(wait(lambda: CNC.vars["OvFeed"] == 120, 12))
+        self.assertTrue(wait(lambda: CNC.vars["OvRapid"] == 100))
+        self.assertIsNone(e.soft)
+        # opened again while slow, then stopped: nothing stays at 10 %
+        sim.door = True
+        self.assertTrue(wait(lambda: e.ajar()))
+        sim.door = False
+        self.assertTrue(wait(lambda: CNC.vars["state"] == "Door:0"))
+        e.resume()
+        self.assertTrue(wait(lambda: e.hwState() == "Run"))
+        e.stopRun()
+        self.assertTrue(wait(lambda: e.soft is None and not e.running))
+        self.assertEqual(CNC.vars["_OvFeed"], 120)
+        e.setOverride("Feed", 100)
+        self.assertTrue(wait(lambda: CNC.vars["OvFeed"] == 100))
+
 
 if __name__ == "__main__":
     unittest.main()
