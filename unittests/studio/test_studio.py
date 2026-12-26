@@ -23,11 +23,12 @@ import numpy as np  # noqa: E402
 from CNC import CNC  # noqa: E402
 from GCode import Block  # noqa: E402
 from cncstudio import awake, catalog, messages, preflight, touch  # noqa: E402
-from cncstudio import passes, resume, sounds, updater  # noqa: E402
+from cncstudio import autostart, macros, passes, recent  # noqa: E402
+from cncstudio import resume, sounds, updater  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
 from cncstudio.toolpath import Toolpath  # noqa: E402
-from cncstudio.window import Settings, Window  # noqa: E402
+from cncstudio.window import Settings, Window, qr  # noqa: E402
 
 SAMPLE = os.path.join(REPO, "unittests", "screenshot", "sample.gcode")
 
@@ -1270,6 +1271,114 @@ class Studio(unittest.TestCase):
         c.closed()
         self.e.gcode.init()
         self.e.refresh()
+
+    def test_c1_phone_page_is_read_only(self):
+        import http.client
+        import json
+        w = self.w
+        w.phone.set_(True)
+        s = w.phone.server
+        self.addCleanup(w.phone.set_, False)
+
+        def ask(method, path):
+            out = []
+
+            def go():
+                c = http.client.HTTPConnection("127.0.0.1", s.server_port,
+                                               timeout=5)
+                c.request(method, path)
+                r = c.getresponse()
+                out.append((r.status, r.read().decode()))
+                c.close()
+            threading.Thread(target=go).start()
+            self.assertTrue(wait(lambda: out, 6))
+            return out[0]
+        self.assertEqual(ask("GET", "/")[0], 404)
+        self.assertEqual(ask("GET", "/state")[0], 404)
+        code, text = ask("GET", f"/{s.key}/")
+        self.assertEqual(code, 200)
+        self.assertNotIn("TEXTS", text)
+        for m in ("POST", "PUT", "DELETE"):
+            self.assertEqual(ask(m, f"/{s.key}/state")[0], 501)
+        w.openFile(SAMPLE)
+        self.e.gcode.resetModified()
+        self.connect()
+        self.assertTrue(wait(self.e.ready))
+        self.e.start()
+        self.assertTrue(wait(lambda: s.state["done"] > 1))
+        d = json.loads(ask("GET", f"/{s.key}/state")[1])
+        self.assertEqual((d["kind"], d["file"]), ("run", "sample.gcode"))
+        self.assertGreater(d["done"], 0)
+        self.assertTrue(wait(lambda: s.state["kind"] == "done", 60))
+        self.assertIn(s.key, w.phone.url())
+        w.notice.hide()
+
+    def test_c2_recent_files(self):
+        w = self.w
+        recent.write([])
+        w.openFile(SAMPLE)
+        rows = recent.existing()
+        self.assertEqual([r["file"] for r in rows], [SAMPLE])
+        self.assertGreater(os.path.getsize(recent.picture(SAMPLE)), 1000)
+        w.openFile(SAMPLE)
+        self.assertEqual(len(recent.existing()), 1)
+        gone = dict(rows[0], file=os.path.join(HERE, "gone.nc"))
+        recent.write([gone, *rows])
+        self.e.gcode.init()
+        self.e.gcode.resetModified()
+
+        def pick(d):
+            self.assertEqual(len(d.tiles), 1)
+            d.tiles[0].click()
+        self.modal(w.open, pick)
+        self.assertTrue(wait(lambda: self.e.gcode.filename == SAMPLE))
+
+    def test_c3_buttons(self):
+        w, e, tab = self.w, self.e, self.w.setup.macros
+        R = macros.risk
+        self.assertEqual(R(["$$", "G4 P1", "M8", "G90 G21", "G17 G54"]), [])
+        for line in ("G0 X1", "g91 x5", "$H", "$J=G91X1F100", "G01Z-1",
+                     "G53 G0 Z0", "M3 S5000", "$20=1", "G10 L20 P1 X0",
+                     "G38.2 Z-5 F50", "Y[wx+1]", "%x=1"):
+            self.assertEqual(len(R([line])) > 0, True, line)
+        self.connect()
+        self.assertTrue(wait(e.still))
+        x = CNC.vars["mx"]
+        tab.rows = [dict(name="Test", lines=["G91", "G0 X-7"])]
+        tab.fill()
+        asked = []
+        real, messages.ask = messages.ask, lambda *a: asked.append(a) or False
+        self.addCleanup(setattr, messages, "ask", real)
+        self.assertTrue(wait(tab.go[0].isEnabled))
+        tab.go[0].click()
+        wait(lambda: False, 0.5)
+        self.assertEqual((len(asked), CNC.vars["mx"]), (1, x))
+        messages.ask = lambda *a: True
+        tab.go[0].click()
+        self.assertTrue(wait(lambda: abs(CNC.vars["mx"] - x + 7) < 0.01
+                             and e.still()))
+        e.sendGCode("$G")
+        self.assertTrue(wait(lambda: "G90" in CNC.vars["G"] and e.still()))
+        macros.write(tab.rows)
+        self.assertEqual(macros.read(), tab.rows)
+        os.remove(macros.path())
+        tab.rows = []
+        tab.fill()
+
+    def test_c4_settings_and_start_with_windows(self):
+        w = self.w
+        d = self.modal(lambda: Settings(w).exec(),
+                       lambda d: self.assertLess(d.height(), 640))
+        self.assertFalse(d.startup.isChecked())
+        self.assertGreater(qr("http://192.168.1.20:8765/ab/").width(), 150)
+        self.e.close()
+        Utils.setStr("Connection", "port", "/dev/none")
+        c = autostart.Connector(w)
+        self.assertTrue(c.timer.isActive())  # waits for the port
+        c.left = 0
+        c.look()
+        self.assertFalse(c.timer.isActive())
+        self.assertFalse(self.e.connected())
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library

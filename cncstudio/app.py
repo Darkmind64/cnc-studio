@@ -37,12 +37,18 @@ def main(argv=None):
     w.show()
     size = app.primaryScreen().size()
     small = size.width() <= 1024 or size.height() <= 768
-    if "--selftest" not in argv and Utils.getBool("Studio", "touch", small):
+    startup = "--startup" in argv
+    if startup:
+        w.setTouch(True)
+    elif "--selftest" not in argv and Utils.getBool("Studio", "touch", small):
         w.setTouch(True)
     if "--selftest" in argv:
         from .selftest import run
         sys.exit(run(app, w, argv[argv.index("--selftest") + 1:]))
     w.updater.start()
+    if startup:
+        from .autostart import Connector
+        w.connector = Connector(w)
     if w.engine.library.machine() is None:
         QTimer.singleShot(300, w.chooseMachine)
     if len(argv) > 1 and os.path.isfile(argv[1]):

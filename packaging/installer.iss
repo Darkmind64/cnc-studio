@@ -62,6 +62,7 @@ Root: HKA; Subkey: "Software\Classes\CNCStudio.Program\shell\open\command"; Valu
 Root: HKA; Subkey: "Software\Classes\.nc\OpenWithProgids"; ValueType: string; ValueName: "CNCStudio.Program"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.gcode\OpenWithProgids"; ValueType: string; ValueName: "CNCStudio.Program"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\.ngc\OpenWithProgids"; ValueType: string; ValueName: "CNCStudio.Program"; ValueData: ""; Flags: uninsdeletevalue; Tasks: assoc
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "{#App}"; Flags: uninsdeletevalue dontcreatekey
 
 [Run]
 Filename: "{app}\{#App}.exe"; Description: "{cm:LaunchProgram,{#App}}"; Flags: nowait postinstall skipifsilent

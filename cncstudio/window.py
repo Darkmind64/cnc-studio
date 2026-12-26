@@ -3,18 +3,20 @@ import html
 import os
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QFontDatabase, QIcon, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
-                               QFormLayout, QFrame, QGridLayout, QHBoxLayout, QLineEdit,
-                               QMainWindow, QPlainTextEdit,
-                               QPushButton, QSizePolicy, QSplitter, QStackedWidget,
+from PySide6.QtGui import (QFontDatabase, QIcon, QImage, QKeySequence,
+                           QPainter, QPixmap, QShortcut)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox,
+                               QComboBox, QFormLayout, QFrame, QGridLayout,
+                               QHBoxLayout, QLabel, QLineEdit, QMainWindow,
+                               QPlainTextEdit, QPushButton, QSizePolicy,
+                               QSplitter, QStackedWidget, QTabWidget,
                                QVBoxLayout, QWidget)
 
 import Utils
 from CNC import CNC
 
-from . import (APP, __version__, awake, messages, preflight, sounds, theme,
-               touch)
+from . import (APP, __version__, autostart, awake, messages, phone, preflight,
+               recent, sounds, theme, touch)
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
@@ -175,6 +177,22 @@ class Checks(Dialog):
         close.setFocus()
 
 
+def qr(text):
+    import segno
+    rows = [list(r) for r in segno.make(text, error="m").matrix]
+    n, k = len(rows), 6
+    im = QImage((n + 8) * k, (n + 8) * k, QImage.Format.Format_RGB32)
+    im.fill(Qt.GlobalColor.white)
+    p = QPainter(im)
+    for y, r in enumerate(rows):
+        for x, on in enumerate(r):
+            if on:
+                p.fillRect((x + 4) * k, (y + 4) * k, k, k,
+                           Qt.GlobalColor.black)
+    p.end()
+    return QPixmap.fromImage(im)
+
+
 class Settings(Dialog):
     def __init__(self, window):
         super().__init__(window)
@@ -184,8 +202,17 @@ class Settings(Dialog):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(20, 20, 20, 20)
         lay.setSpacing(12)
-        form = QFormLayout()
-        form.setSpacing(10)
+        tabs = QTabWidget()
+        lay.addWidget(tabs, 1)
+
+        def page(text):
+            w = QWidget()
+            f = QFormLayout(w)
+            f.setContentsMargins(2, 14, 2, 4)
+            f.setSpacing(10)
+            tabs.addTab(w, text)
+            return f
+        form = page(T("Général", "General"))
         self.theme = QComboBox()
         self.theme.addItem(T("Sombre", "Dark"), "dark")
         self.theme.addItem(T("Clair", "Light"), "light")
@@ -207,6 +234,16 @@ class Settings(Dialog):
         form.addRow("", self.full)
         form.addRow(T("Langue (au prochain lancement)",
                       "Language (next start)"), self.lang)
+        self.startup = QCheckBox(T("Ouvrir avec Windows, en tactile",
+                                   "Open with Windows, touch interface"))
+        self.startup.setChecked(autostart.get())
+        self.startup.setEnabled(autostart.possible())
+        form.addRow(T("Au démarrage", "At start"), self.startup)
+        form.addRow("", label(T(
+            "La machine se connecte sur le dernier port. Aucun mouvement "
+            "n'est lancé.", "The machine is connected on the last port. No "
+            "move is started."), soft=True))
+        form = page(T("Alertes", "Alerts"))
         self.update_ = QCheckBox(T("Chercher les mises à jour chaque jour",
                                    "Look for updates every day"))
         self.update_.setChecked(Utils.getBool("Studio", "update", True))
@@ -221,6 +258,7 @@ class Settings(Dialog):
         form.addRow(T("Mises à jour", "Updates"), self.update_)
         form.addRow("", row(button(T("Vérifier maintenant", "Check now"),
                                    self.checkNow), None))
+        form = page(T("Machine", "Machine"))
         m = window.engine.library.machine()
         self.machine = label(fullName(m) if m else T("Aucune", "None"))
         form.addRow(T("Machine", "Machine"), row(
@@ -232,7 +270,28 @@ class Settings(Dialog):
         form.addRow(T("Limites logicielles", "Soft limits"), self.rLimits)
         self.showLimits()
         window.engine.sig.state.connect(self.showLimits)
-        lay.addLayout(form)
+        form = page(T("Téléphone", "Phone"))
+        self.phone = QCheckBox(T("Suivre l'usinage depuis un téléphone",
+                                 "Follow the machining on a phone"))
+        self.phone.setChecked(phone.enabled())
+        self.phone.toggled.connect(self.setPhone)
+        form.addRow(self.phone)
+        form.addRow(label(T(
+            "Une page à ouvrir sur le même réseau Wi-Fi : avancement, temps "
+            "restant, alarmes. Elle ne donne aucune commande à la machine. "
+            "Si Windows le demande, autorisez l'accès au réseau privé.",
+            "A page to open on the same Wi-Fi: progress, time left, alarms. "
+            "It gives the machine no command. If Windows asks, allow the "
+            "private network."), soft=True))
+        self.code = QLabel()
+        self.code.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.address = label()
+        self.address.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.address.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        form.addRow(self.code)
+        form.addRow(self.address)
+        self.showPhone()
         lay.addWidget(label(T(
             f"{APP} {__version__}, fondé sur bCNC {Utils.__version__} de "
             "Vasilis Vlachoudis, Tomas Mudrunka et ses contributeurs. "
@@ -258,9 +317,23 @@ class Settings(Dialog):
         self.accept()
         Utils.setBool("Studio", "touchfull", self.full.isChecked())
         Utils.setBool("Studio", "update", self.update_.isChecked())
+        autostart.set_(self.startup.isChecked())
         Utils.setBool("Studio", "sound", self.sound.isChecked())
         Utils.setBool("Studio", "notice", self.big.isChecked())
         self.window_.setTouch(self.ui.currentData())
+
+    def setPhone(self, on):
+        Utils.setBool("Studio", "phone", on)
+        self.window_.phone.set_(on)
+        self.showPhone()
+
+    def showPhone(self):
+        p = self.window_.phone
+        url = p.url()
+        self.code.setVisible(bool(url))
+        if url:
+            self.code.setPixmap(qr(url))
+        self.address.setText(url or p.error)
 
     # The only setting of the machine CNC Studio writes, when asked here
     def showLimits(self):
@@ -425,18 +498,20 @@ class Window(QMainWindow):
         for w in (self.prepare, self.setup, self.machining):
             self.stack.addWidget(w)
         s.addWidget(self.stack, 1)
-        side.setMinimumWidth(380)
+        side.setMinimumWidth(430)
         side.setMaximumWidth(560)
         self.split = split = QSplitter()
         split.setHandleWidth(1)
         split.addWidget(left)
         split.addWidget(side)
         split.setStretchFactor(0, 1)
-        split.setSizes([950, 410])
+        split.setSizes([920, 440])
         split.setCollapsible(1, False)
         lay.addWidget(split, 1)
         self.notice = Notice(split)
         self.watcher = Watcher(e, self.notice)
+        self.phone = phone.Phone(e)
+        self.phone.set_(phone.enabled())
         e.sig.finished.connect(lambda ok: ok or self.message(
             T("Programme arrêté", "Program stopped")))
         lay.addWidget(self.bottom())
@@ -515,10 +590,10 @@ class Window(QMainWindow):
                       else (3, 2) if d is self.setup.moves else (1, 1))
         self.machining.line2.setVisible(not wide)
         self.side.setMinimumWidth(500 if self.touch and not self.compact
-                                  else 0 if self.compact else 380)
+                                  else 0 if self.compact else 430)
         self.side.setMaximumWidth(16777215 if self.compact else 560)
         self.split.setSizes([self.width() - 500, 500] if self.touch
-                            else [950, 410])
+                            else [920, 440])
         self.tmodes.button(3).setVisible(self.compact)
         self.setMode(3 if self.compact and self.viewing else self.page)
         QTimer.singleShot(0, self.view.fit)
@@ -773,7 +848,14 @@ class Window(QMainWindow):
     def open(self):
         if self.engine.running or not self.saved():
             return
-        f = touch.openFile(
+        f = ""
+        if recent.existing():
+            d = recent.Recent(self)
+            d.exec()
+            if d.chosen is None:
+                return
+            f = d.chosen
+        f = f or touch.openFile(
             self, T("Ouvrir", "Open"), Utils.getStr("File", "dir"),
             fileFilter("load"))
         if f:
@@ -786,6 +868,7 @@ class Window(QMainWindow):
             self.engine.gcode.resetModified()
             self.showView()
             self.view.fit()
+            recent.remember(self.engine, f)
         except Exception as e:
             Utils.addException()
             self.failed(T("Ouverture impossible", "Could not open"), str(e))
@@ -806,6 +889,10 @@ class Window(QMainWindow):
                         str(e))
             return False
         self.showProgram()
+        try:
+            recent.remember(self.engine, name)
+        except OSError:
+            pass
         self.message(T("Enregistré : ", "Saved: ") + display(name))
         return True
 
@@ -1028,6 +1115,7 @@ class Window(QMainWindow):
             return
         self.setup.jog.halt()
         touch.set_(self, False)
+        self.phone.set_(False)
         e.shutdown()
         awake.keep(False)
         ev.accept()

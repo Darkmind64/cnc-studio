@@ -93,7 +93,7 @@ QDoubleSpinBox { min-width: 104px; }
 QComboBox::drop-down { width: 36px; }
 QComboBox QAbstractItemView::item { min-height: 44px; }
 QListWidget::item { padding: 11px 8px; }
-QTabBar::tab { font-size: 16px; padding: 12px 18px; }
+QTabBar::tab { font-size: 16px; padding: 12px 11px; }
 QCheckBox { spacing: 10px; min-height: 40px; }
 QCheckBox::indicator, QListWidget::indicator { width: 26px; height: 26px; }
 QScrollBar:vertical { width: 14px; }
@@ -154,6 +154,10 @@ QPushButton#stop { background: %(stop)s; border-color: %(stop)s;
 QPushButton#stop:disabled { background: %(raised)s; color: %(soft)s;
   border-color: %(line)s; }
 QPushButton#jog { min-width: 44px; min-height: 36px; padding: 4px; }
+QToolButton#recent { background: %(raised)s; border: 1px solid %(line)s;
+  border-radius: 9px; padding: 8px; }
+QToolButton#recent:hover, QToolButton#recent:pressed {
+  border-color: %(accent)s; background: %(hover)s; }
 QPushButton#row { text-align: left; padding: 8px 10px; }
 QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QPlainTextEdit,
 QTextBrowser {
@@ -176,7 +180,7 @@ QListWidget::item { padding: 6px; border-radius: 5px; }
 QListWidget::item:selected { background: %(accent)s; color: %(onaccent)s; }
 QTabWidget::pane { border: 0; }
 QTabBar { qproperty-drawBase: 0; }
-QTabBar::tab { padding: 9px 12px; color: %(soft)s; border-bottom: 2px solid
+QTabBar::tab { padding: 9px 10px; color: %(soft)s; border-bottom: 2px solid
   %(line)s; }
 QTabBar::tab:selected { color: %(text)s; font-weight: 700;
   border-bottom-color: %(accent)s; }

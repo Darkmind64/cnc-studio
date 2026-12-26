@@ -2,7 +2,7 @@
 
 Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur de [bCNC](https://github.com/vlachoudis/bCNC). *English below.*
 
-> **Version d'essai 0.12.** Testée sur une machine simulée, pas encore sur une vraie machine. Gardez la main sur la coupure d'alimentation. Le bouton STOP passe par l'USB et ne remplace pas un arrêt d'urgence câblé.
+> **Version d'essai 0.14.** Testée sur une machine simulée, pas encore sur une vraie machine. Gardez la main sur la coupure d'alimentation. Le bouton STOP passe par l'USB et ne remplace pas un arrêt d'urgence câblé.
 
 - Trois modes : Préparer, Régler, Usiner. Thème sombre ou clair, en français et en anglais.
 - 52 outils (contour, poche, perçage, texte, engrenage...) avec recherche et aperçu avant de garder le résultat.
@@ -10,6 +10,8 @@ Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur d
 - Interface tactile pour petits écrans (800 × 600, 1024 × 768), avec pavé numérique et clavier à l'écran. Bouton ou touche F11 pour passer de l'une à l'autre.
 - Mise à jour depuis le logiciel : il cherche une nouvelle version sur GitHub une fois par jour (désactivable dans les réglages) et l'installe en un clic.
 - Rectangle, ligne et arc usinés à la profondeur voulue, broche commandée à la main, limites logicielles de GRBL activables depuis les réglages.
+- Reprise d'un programme interrompu, centre de pièce, positions mémorisées, boutons personnalisés, alertes sonores.
+- Suivi de l'usinage depuis un téléphone du même réseau, en lecture seule (désactivé par défaut).
 - Contrôle avant démarrage : course, zéro pièce, avance, broche, commandes inconnues.
 - Bibliothèques de machines (Genmitsu Cubiko, 3018-PRO...) et de fraises.
 - Machine simulée intégrée, pour essayer sans matériel.

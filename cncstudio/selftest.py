@@ -10,6 +10,33 @@ from CNC import CNC
 from . import preflight
 
 
+def extras(w):
+    """What depends on the packaging: sounds, QR code, page, start entry"""
+    import threading
+    import urllib.request
+
+    from . import autostart, sounds
+    from .window import qr
+    for kind in sounds.NOTES:
+        assert os.path.getsize(sounds.make(kind)) > 5000
+    assert qr("http://192.168.1.20:8765/0123456789/").width() > 150
+    w.phone.set_(True)
+    got = []
+    url = f"http://127.0.0.1:{w.phone.server.server_port}/" \
+          f"{w.phone.server.key}/"
+    t = threading.Thread(target=lambda: got.append(
+        urllib.request.urlopen(url, timeout=10).read()))
+    t.start()
+    t.join(12)
+    w.phone.set_(False)
+    assert got and b"<html" in got[0]
+    if autostart.possible():
+        before = autostart.get()
+        for on in (True, False, before):
+            autostart.set_(on)
+            assert autostart.get() == on
+
+
 def run(app, w, args):
     e = w.engine
     failures = []
@@ -61,6 +88,8 @@ def run(app, w, args):
         wait("program", lambda: done)
         assert done == [True]
         assert w.view.program, "no OpenGL"
+        extras(w)
+        print("ok extras")
         for on in (True, False):
             w.setTouch(on)
             wait(f"touch interface {on}", lambda: w.touch == on)

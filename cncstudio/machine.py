@@ -15,6 +15,7 @@ from CNC import CNC, WCS
 
 from . import messages, theme
 from .i18n import N, T
+from .macros import MacroTab
 from .resume import cuts, locate
 from .widgets import (Duo, Panel, button, card, clear, expand, label, number,
                       row, rule)
@@ -315,10 +316,12 @@ class Setup(QTabWidget):
         super().__init__()
         self.engine = engine
         self.addTab(self.movePage(), T("Déplacer", "Move"))
-        self.addTab(self.probePage(), T("Palper Z", "Probe Z"))
+        self.addTab(self.probePage(), T("Palper", "Probe"))
         self.addTab(self.mapPage(), T("Relief", "Relief"))
         self.addTab(self.placePage(), T("Repères", "Places"))
         self.addTab(self.spindlePage(), T("Broche", "Spindle"))
+        self.macros = MacroTab(engine)
+        self.addTab(self.macros, T("Boutons", "Buttons"))
         engine.sig.state.connect(self.update_)
         engine.sig.zero.connect(self.update_)
         engine.sig.running.connect(lambda _r: self.update_())
@@ -707,9 +710,9 @@ class Setup(QTabWidget):
         self.forget.setEnabled(n > 0 and not self.engine.running)
         if n == 0:
             self.result.setText(T(f"{total} points à mesurer. Testez d'abord "
-                                  "le palpeur (onglet Palper Z).",
+                                  "le palpeur (onglet Palper).",
                                   f"{total} points to measure. Test the plate "
-                                  "first (Probe Z tab)."))
+                                  "first (Probe tab)."))
         elif n < total:
             self.result.setText(f"{n} / {total}")
         else:
