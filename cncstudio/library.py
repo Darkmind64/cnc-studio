@@ -138,13 +138,15 @@ class Library:
         self.cutters = data.get("cutters") or starters()
         self.machineId = data.get("machine", "")
         self.cutterName = data.get("cutter", self.cutters[0]["name"])
+        self.places = data.get("places", {})  # machine: [name, x, y]
         self.apply()
 
     def save(self):
         tmp = self.path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(dict(machines=self.own, cutters=self.cutters,
-                           machine=self.machineId, cutter=self.cutterName),
+                           machine=self.machineId, cutter=self.cutterName,
+                           places=self.places),
                       f, ensure_ascii=False, indent=1)
         os.replace(tmp, self.path)
 
@@ -245,7 +247,8 @@ class Library:
         for i, c in enumerate(rows):
             for k, v in (("number", i + 1), ("name", c["name"]),
                          ("diameter", c["diameter"]), ("angle", c["angle"]),
-                         ("flutes", c["flutes"])):
+                         ("flutes", c["flutes"]), ("stepover", 40.0),
+                         ("length", max(20.0, 8 * c["diameter"]))):
                 em.values[f"{k}.{i}"] = v
         em.n = len(rows)
         em.current = rows.index(current)

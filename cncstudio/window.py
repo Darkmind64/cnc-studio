@@ -13,13 +13,15 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox, QComboBox,
 import Utils
 from CNC import CNC
 
-from . import APP, __version__, awake, messages, preflight, theme, touch
+from . import (APP, __version__, awake, messages, preflight, sounds, theme,
+               touch)
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
 from .i18n import T
 from .machine import Machining, Positions, Readout, Setup
 from .prepare import Prepare
 from .view3d import View3D
+from .notice import Notice, Watcher
 from .updater import Updater
 from .widgets import Dialog, Duo, button, expand, label, row
 
@@ -208,6 +210,14 @@ class Settings(Dialog):
         self.update_ = QCheckBox(T("Chercher les mises à jour chaque jour",
                                    "Look for updates every day"))
         self.update_.setChecked(Utils.getBool("Studio", "update", True))
+        self.sound = QCheckBox(T("Son à la fin, pour une alarme ou une pause",
+                                 "Sound at the end, for an alarm or a pause"))
+        self.sound.setChecked(sounds.enabled())
+        self.big = QCheckBox(T("Message en grand", "Large message"))
+        self.big.setChecked(Utils.getBool("Studio", "notice", True))
+        form.addRow(T("Signaler", "Signal"), self.sound)
+        form.addRow("", row(self.big, None, button(
+            T("Écouter", "Listen"), lambda: sounds.play("done", True))))
         form.addRow(T("Mises à jour", "Updates"), self.update_)
         form.addRow("", row(button(T("Vérifier maintenant", "Check now"),
                                    self.checkNow), None))
@@ -248,6 +258,8 @@ class Settings(Dialog):
         self.accept()
         Utils.setBool("Studio", "touchfull", self.full.isChecked())
         Utils.setBool("Studio", "update", self.update_.isChecked())
+        Utils.setBool("Studio", "sound", self.sound.isChecked())
+        Utils.setBool("Studio", "notice", self.big.isChecked())
         self.window_.setTouch(self.ui.currentData())
 
     # The only setting of the machine CNC Studio writes, when asked here
@@ -423,6 +435,10 @@ class Window(QMainWindow):
         split.setSizes([950, 410])
         split.setCollapsible(1, False)
         lay.addWidget(split, 1)
+        self.notice = Notice(split)
+        self.watcher = Watcher(e, self.notice)
+        e.sig.finished.connect(lambda ok: ok or self.message(
+            T("Programme arrêté", "Program stopped")))
         lay.addWidget(self.bottom())
         self.setCentralWidget(root)
 
@@ -695,6 +711,8 @@ class Window(QMainWindow):
 
     # --- actions -----------------------------------------------------------
     def setMode(self, i):
+        if hasattr(self, "notice"):
+            self.notice.hide()
         self.viewing = i == 3
         self.tmodes.button(i).setChecked(True)
         if i < 3:
@@ -816,6 +834,40 @@ class Window(QMainWindow):
         if Checks(preflight.run(e), self).exec():
             self.setMode(2)
             e.start()
+
+    def startAt(self, block, line):
+        """An interrupted program, from one of its lines"""
+        e = self.engine
+        if e.running or not Checks(preflight.run(e, (block, line)),
+                                   self).exec():
+            return
+        try:
+            e.startAt(block, line)
+        except ValueError as error:
+            self.failed(T("Reprise impossible", "Can't start again"),
+                        str(error))
+
+    def offerResume(self):
+        """After a power cut, at the start of CNC Studio"""
+        d = self.engine.memory.data
+        f = d and d.get("file")
+        if not f or not os.path.isfile(f) or self.engine.gcode.filename:
+            return
+        if messages.ask(self, T("Programme interrompu",
+                                "Program interrupted"), T(
+                f"{display(f)} s'est arrêté à {d['done'] * 100:.0f} %. "
+                "L'ouvrir pour le reprendre ?",
+                f"{display(f)} stopped at {d['done'] * 100:.0f} %. Open it "
+                "to start it again?"), T("Ouvrir", "Open")):
+            self.openFile(f)
+            if self.machining.at is None:
+                self.failed(T("Reprise impossible", "Can't start again"), T(
+                    "Le fichier a changé depuis.",
+                    "The file has changed since."))
+            else:
+                self.setMode(2)
+        else:
+            self.engine.memory.forget()
 
     def stop(self):
         if self.engine.connected():

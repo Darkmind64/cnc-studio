@@ -245,6 +245,8 @@ class ToolsTab(QStackedWidget):
         find = plain(self.search.text()).split()
         rows = {}
         for tool in self.engine.tools.pluginList():
+            if tool.name in catalog.HIDDEN:
+                continue
             cat, _needs, name, text = catalog.info(tool)
             hay = plain(f"{name} {text} {tool.name}")
             if all(w in hay for w in find):

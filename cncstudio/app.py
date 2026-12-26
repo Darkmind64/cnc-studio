@@ -47,4 +47,6 @@ def main(argv=None):
         QTimer.singleShot(300, w.chooseMachine)
     if len(argv) > 1 and os.path.isfile(argv[1]):
         w.openFile(argv[1])
+    elif w.engine.memory.data:
+        QTimer.singleShot(600, w.offerResume)
     sys.exit(app.exec())

@@ -66,13 +66,22 @@ TOOLS = {
  "Trochoid_Path": ("more", 1, "Trochoïde le long d'un tracé", "Trochoid along a path", "Contour en boucles.", "A profile in loops."),
  "Trochoidal 3D": ("more", 1, "Trochoïde 3D", "3D trochoid", "Boucles avec descente progressive.", "Loops with a gradual descent."),
 }
-NEEDS_CV = {"Adaptive"}
+# Unfinished in bCNC and needs OpenCV; needs a laser setting not offered here
+HIDDEN = {"Adaptive", "LaserCut"}
 
 
 # Closed or open paths that take a depth
 SHAPES = "SimpleLine", "SimpleRectangle", "SimpleArc"
 # An empty value here crashes the tool or never ends
-REQUIRED = {"SimpleDrill": ("depth", "peck", "drillFeed")}
+REQUIRED = {"SimpleDrill": ("depth", "peck", "drillFeed"),
+            "Trochoidal 3D": ("diam",), "Slice Mesh": ("file",),
+            "stl3DSlicer": ("file",), "Heightmap": ("File",),
+            "Halftone": ("File",), "Pyrograph": ("File",),
+            "Sketch": ("File",), "Midi2CNC": ("File",),
+            "Text": ("FontFile",)}
+TWO = {"Intersection"}  # work on two blocks
+FONTS = (r"C:\Windows\Fonts\arial.ttf",
+         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
 
 
 def info(tool):

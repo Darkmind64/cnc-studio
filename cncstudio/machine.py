@@ -2,19 +2,22 @@
 """Positions, Set up (jog, zero, probe, relief) and Machine modes."""
 import time
 
+import numpy as np
 from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
-                               QHBoxLayout, QLabel, QProgressBar, QPushButton, QSizePolicy, QSpinBox,
-                               QTabWidget,
-                               QWidget)
+                               QHBoxLayout, QLabel, QLineEdit, QProgressBar,
+                               QPushButton, QSizePolicy, QSpinBox, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 import Utils
 from CNC import CNC, WCS
 
 from . import messages, theme
 from .i18n import N, T
-from .widgets import Duo, Panel, button, card, expand, label, number, row, rule
+from .resume import cuts, locate
+from .widgets import (Duo, Panel, button, card, clear, expand, label, number,
+                      row, rule)
 
 
 def mark(e, axes):
@@ -314,6 +317,7 @@ class Setup(QTabWidget):
         self.addTab(self.movePage(), T("Déplacer", "Move"))
         self.addTab(self.probePage(), T("Palper Z", "Probe Z"))
         self.addTab(self.mapPage(), T("Relief", "Relief"))
+        self.addTab(self.placePage(), T("Repères", "Places"))
         self.addTab(self.spindlePage(), T("Broche", "Spindle"))
         engine.sig.state.connect(self.update_)
         engine.sig.zero.connect(self.update_)
@@ -389,6 +393,101 @@ class Setup(QTabWidget):
         p.add(Duo(fields, [test, self.probe]))
         p.end()
         return p
+
+    def placePage(self):
+        """Centre of the work, position typed in, places kept"""
+        p, e = Panel(), self.engine
+        self.half = {}
+        for a in "xy":
+            self.half[a] = expand(button(f"{a.upper()} ÷ 2",
+                                         lambda a=a: e.setZero(a, "half")))
+        self.type = {}
+        fields = []
+        for a in "xyz":
+            w = number(0, -9999, 9999, 2)
+            b = button(T("Appliquer", "Apply"),
+                       lambda a=a, w=w: e.setZero(a, w.value()))
+            self.type[a] = b
+            fields.append(row(label(a.upper(), True, 2, wrap=False), (w, 1),
+                              b))
+        self.placeName = QLineEdit()
+        self.placeName.setPlaceholderText(T("Nom, par exemple Parking",
+                                            "Name, for example Parking"))
+        self.placeName.textChanged.connect(lambda _t: self.update_())
+        self.addPlace = button(T("Mémoriser ici", "Keep here"),
+                               self.keepPlace)
+        self.placeList = QVBoxLayout()
+        self.placeList.setSpacing(6)
+        self.placeHint = label(soft=True)
+        places = card(
+            label(T("Positions mémorisées", "Places kept"), h=2),
+            label(T("L'outil monte d'abord tout en haut, puis y va. Il ne "
+                    "redescend pas.", "The tool goes right up first, then "
+                    "there. It does not come down."), soft=True),
+            row((self.placeName, 1), self.addPlace), self.placeHint)
+        places.layout().addLayout(self.placeList)
+        p.add(Duo([
+            card(label(T("Centre de la pièce", "Centre of the work"), h=2),
+                 label(T("Touchez un bord et mettez l'axe à zéro. Remontez, "
+                         "touchez le bord opposé, puis divisez par deux : le "
+                         "zéro passe au centre.",
+                         "Touch an edge and zero the axis. Go up, touch the "
+                         "opposite edge, then halve: the zero moves to the "
+                         "centre."), soft=True),
+                 row(*[(b, 1) for b in self.half.values()])),
+            card(label(T("L'outil est ici à", "The tool is now at"), h=2),
+                 *fields)], [places]))
+        p.end()
+        self.placed = None
+        self.showPlaces()
+        return p
+
+    def places(self):
+        lib = self.engine.library
+        return lib.places.setdefault(lib.machineId or "", [])
+
+    def keepPlace(self):
+        e, name = self.engine, self.placeName.text().strip()
+        if not name or not e.homed or not e.ready():
+            return
+        rows = self.places()
+        rows[:] = [r for r in rows if r[0] != name]
+        rows.append([name, round(CNC.vars["mx"], 3),
+                     round(CNC.vars["my"], 3)])
+        e.library.save()
+        self.placeName.clear()
+        self.showPlaces()
+
+    def dropPlace(self, name):
+        if messages.ask(self.window(), T("Positions mémorisées",
+                                         "Places kept"), T(
+                f"Supprimer « {name} » ?", f"Delete “{name}”?"),
+                T("Supprimer", "Delete")):
+            rows = self.places()
+            rows[:] = [r for r in rows if r[0] != name]
+            self.engine.library.save()
+            self.showPlaces()
+
+    def goPlace(self, x, y):
+        if not self.engine.goPlace(x, y):
+            self.engine.sig.failed.emit(
+                T("Position hors de la course", "Place out of the travel"),
+                T("Elle a été mémorisée avec un autre profil de machine.",
+                  "It was kept with another machine profile."))
+
+    def showPlaces(self):
+        clear(self.placeList)
+        self.placeGo = []
+        for name, x, y in self.places():
+            go = button(name, lambda x=x, y=y: self.goPlace(x, y))
+            go.setToolTip(N(f"X {x:.1f}  Y {y:.1f}"))
+            self.placeGo.append(go)
+            self.placeList.addWidget(row(
+                (expand(go), 1), button("", lambda n=name: self.dropPlace(n),
+                                        icon="close", flat=True,
+                                        tip=T("Supprimer", "Delete"))))
+        self.placed = self.engine.library.machineId, len(self.places())
+        self.update_() if hasattr(self, "rpm") else None
 
     def spindlePage(self):
         p = Panel()
@@ -543,6 +642,20 @@ class Setup(QTabWidget):
             b.setText(f"{a.upper()} = 0" + mark(e, a))
         self.xy.setEnabled(e.canWait())
         self.xy.setText(T("Zéro X et Y", "Zero X and Y") + mark(e, "xy"))
+        for a, b in self.half.items():
+            b.setEnabled(e.canWait() and a in e.zeroed)
+        for b in self.type.values():
+            b.setEnabled(e.canWait())
+        if self.placed != (e.library.machineId, len(self.places())):
+            self.showPlaces()
+            return
+        for b in self.placeGo:
+            b.setEnabled(ok and e.homed)
+        self.addPlace.setEnabled(ok and e.homed
+                                 and bool(self.placeName.text().strip()))
+        self.placeHint.setText(T("Faites d'abord « Origine machine ».",
+                                 "Use “Home” first."))
+        self.placeHint.setVisible(not e.homed)
         spinning = e.spinning()
         m = e.library.machine()
         self.rpm.setMaximum(m and m["rpm"] or 60000)
@@ -648,9 +761,29 @@ class Machining(Panel):
         self.nextCard = card(
             label(T("Passage terminé", "Pass done"), h=2), self.nextText,
             row(self.nextButton, None))
+        self.where = label()
+        self.where.setFont(self.line.font())
+        steps = [expand(button(f"{s:+d}".replace("-", "−"), name="jog",
+                               slot=lambda s=s: self.moveMark(s)))
+                 for s in (-10, -1, 1, 10)]
+        self.again = button(T("Reprendre à cette ligne",
+                              "Start again at this line"), self.runAgain,
+                            primary=True)
+        self.resumeText = label()
+        self.resumeCard = card(
+            label(T("Programme interrompu", "Program interrupted"), h=2),
+            self.resumeText, self.where, row(*steps, spacing=6),
+            row(self.again, button(T("Oublier", "Forget"), self.forget),
+                None))
         self.add(Duo([self.title, self.bar, self.time, self.line,
-                      self.nextCard], right))
+                      self.resumeCard, self.nextCard], right))
         self.nextCard.hide()
+        self.resumeCard.hide()
+        self.at, self.rows = None, []
+        engine.sig.finished.connect(lambda _c: self.offer())
+        engine.sig.program.connect(self.offer)
+        engine.sig.running.connect(
+            lambda r: r and (self.resumeCard.hide(), self.setMark(None)))
         self.end()
         engine.sig.finished.connect(self.showNext)
         engine.sig.running.connect(
@@ -661,6 +794,55 @@ class Machining(Panel):
         engine.sig.running.connect(lambda _r: self.show_())
         self.last = ""
         self.show_()
+
+    # --- an interrupted program, started again from a line
+    def offer(self):
+        e = self.engine
+        ok = not e.running and e.memory.matches() \
+            and e.previewCount is None
+        self.resumeCard.setVisible(ok)
+        if not ok:
+            self.setMark(None)
+            return
+        d = e.memory.data
+        self.rows, _s = cuts(e.path)
+        self.at = locate(e, d["at"], d["position"])
+        when = time.strftime(T("%d/%m à %H:%M", "%m/%d at %H:%M"),
+                             time.localtime(d["when"]))
+        self.resumeText.setText(T(
+            f"Arrêté à {d['done'] * 100:.0f} %, le {when}. Le point de "
+            "reprise est marqué dans la vue. Reculez de quelques lignes si "
+            "la fraise a cassé.",
+            f"Stopped at {d['done'] * 100:.0f} %, {when}. The place is "
+            "marked in the view. Go back a few lines if the cutter broke."))
+        self.moveMark(0)
+
+    def moveMark(self, step):
+        if self.at is None or not self.rows:
+            return
+        self.at = max(0, min(len(self.rows) - 1, self.at + step))
+        b, ln = self.rows[self.at]
+        e = self.engine
+        self.where.setText(T(
+            f"Coupe {self.at + 1} sur {len(self.rows)} : ",
+            f"Cut {self.at + 1} of {len(self.rows)}: ")
+            + str(e.gcode.blocks[b][ln]))
+        own = e.path.owner
+        k = int(np.flatnonzero((own[:, 0] == b) & (own[:, 1] == ln))[0])
+        self.setMark(tuple(float(v) for v in e.path.seg[k][:3]))
+
+    def setMark(self, at):
+        view = getattr(self.window(), "view", None)
+        if view is not None:
+            view.mark = at
+            view.update()
+
+    def forget(self):
+        self.engine.memory.forget()
+        self.offer()
+
+    def runAgain(self):
+        self.window().startAt(*self.rows[self.at])
 
     # The next pass of a printed circuit
     def showNext(self, complete):
@@ -691,10 +873,10 @@ class Machining(Panel):
         e = self.engine
         from .prepare import minutes
         if e.running and e.job == "program":
-            total = max(e.total, 1)
-            done = min(e._acked / total, 1.0)
+            done = e.progress()
             s = int(e.elapsed())
-            left = int(s / done - s) if done > 0.02 else None
+            part = min(e._acked / max(e.total, 1), 1.0)
+            left = int(s / part - s) if part > 0.02 else None
             self.title.setText(T(f"{done:.0%} effectué".replace("%", " %"),
                                  f"{done:.0%} done"))
             self.bar.setMaximum(1000)

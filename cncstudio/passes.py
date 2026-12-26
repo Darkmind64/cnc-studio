@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Printed circuit: one program for each cutter, from the files of KiCad."""
+import math
 import os
 import re
 
@@ -146,14 +147,12 @@ class Builder:
 
         # --- drilling: a pass for each diameter
         if files.get(DRILL):
+            slots = []
             for b in blocksOf(files[DRILL], 0.8):
                 m = re.search(r" D([\d.]+)", b.name())
                 size = float(m[1]) if m else 0.8
                 if b.name().endswith("slots"):
-                    self.notes.append(N(T(
-                        f"Trous oblongs de {size:g} mm non traités : à "
-                        "faire à la main.", f"Slots of {size:g} mm left "
-                        "out: to be done by hand.")))
+                    slots.append((size, b))
                     continue
                 c = lib.drillFor(size)
                 lib.apply(c)
@@ -165,6 +164,7 @@ class Builder:
                 out.append(self.take(N(T(f"Perçage {size:g} mm",
                                          f"Drilling {size:g} mm")),
                                      c, DRILL))
+            out += self.slots(slots, thickness)
 
         # --- cut-out: holes of the board first, its outside last
         if outline:
@@ -182,6 +182,42 @@ class Builder:
             out.append(self.take(T("Découpe de la carte", "Board cut-out"),
                                  outliner, OUTLINE))
         lib.apply()
+        return out
+
+    # Slots: the largest cutter that goes in, the widest slots first
+    def slots(self, slots, thickness):
+        lib = self.engine.library
+        mills = sorted((c for c in lib.cutters if c["kind"] == library.MILL),
+                       key=lambda c: -c["diameter"])
+        by = {}
+        for size, b in slots:
+            c = next((c for c in mills if c["diameter"] <= size + 0.011),
+                     None)
+            if c is None:
+                self.notes.append(N(T(
+                    f"Trous oblongs de {size:g} mm non usinés : ajoutez une "
+                    "fraise droite de ce diamètre ou plus fine.",
+                    f"Slots of {size:g} mm not machined: add an end mill of "
+                    "this diameter or thinner.")))
+                continue
+            by.setdefault(c["name"], (c, []))[1].append(b)
+        out = []
+        for c, blocks in by.values():
+            lib.apply(c)
+            self.load(blocks)
+            self.place()
+            e = self.engine
+            made = []
+            for i in list(e.editor.blocks):
+                on = (e.path.owner[:, 0] == i) & (e.path.kind == 1)
+                for ring in chains(e.path.seg[on][:, [0, 1, 3, 4]]):
+                    b = Block(T("Trou oblong", "Slot"))
+                    b.extend(slot(ring, c, thickness + 0.2))
+                    made.append(b)
+            self.load(made)
+            out.append(self.take(N(T(
+                f"Trous oblongs, fraise {c['diameter']:g} mm",
+                f"Slots, {c['diameter']:g} mm mill")), c, DRILL))
         return out
 
     def selectPaths(self):
@@ -213,6 +249,55 @@ class Builder:
         self.load(done)
         # tabs only hold the board, on the outside contour
         e.editor.blocks = [len(g.blocks) - 2]
+
+
+def chains(seg):
+    """Points of the outlines a list of segments x0 y0 x1 y1 makes"""
+    out = []
+    for x0, y0, x1, y1 in seg.astype(float):
+        if not out or math.hypot(out[-1][-1][0] - x0,
+                                 out[-1][-1][1] - y0) > 1e-3:
+            out.append([(x0, y0)])
+        out[-1].append((x1, y1))
+    return [c for c in out if len(c) > 3]
+
+
+def slot(outline, c, depth):
+    """Clears a slot from its outline: rings from the inside out, in passes"""
+    from shapely.geometry import LineString, Polygon
+    shape, r, rings = Polygon(outline).buffer(0), c["diameter"] / 2, []
+
+    def level(at):
+        inner = shape.buffer(-at)
+        return [list(g.exterior.simplify(0.003).coords)
+                for g in getattr(inner, "geoms", [inner]) if not g.is_empty]
+    # 0.02 mm: a cutter as wide as the slot runs along its middle
+    at = r - 0.02 if not level(r) else r
+    reach = shape.buffer(0.03 - at)  # where the centre of the cutter may go
+    while rows := level(at):
+        rings.append(rows)
+        at += 0.8 * r
+    if not rings:
+        raise ValueError(T("Trou oblong plus étroit que la fraise.",
+                           "Slot narrower than the cutter."))
+    down, cut = CNC.fmt("f", c["feedz"]), CNC.fmt("f", c["feed"])
+    n = max(1, math.ceil(depth / max(c["stepz"], 0.05) - 1e-6))
+    lines, here = [], None
+    for i in range(1, n + 1):
+        z = -depth * i / n
+        for p in [p for rows in reversed(rings) for p in rows]:
+            start = p[0]
+            if here and reach.covers(LineString([here, start])):
+                # at the depth done so far, then down
+                lines.append(f"{CNC.gline(x=start[0], y=start[1])} {cut}")
+            else:
+                lines += [CNC.zsafe(), CNC.grapid(x=start[0], y=start[1]),
+                          CNC.grapid(z=0.5)]
+            lines.append(f"{CNC.gline(z=z)} {down}")
+            lines += [CNC.gline(x=x, y=y) + (f" {cut}" if j == 0 else "")
+                      for j, (x, y) in enumerate(p[1:])]
+            here = p[-1]
+    return [*lines, CNC.zsafe()]
 
 
 def show(engine, p):

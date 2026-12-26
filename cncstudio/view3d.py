@@ -63,6 +63,7 @@ class View3D(QOpenGLWidget):
         self.showMap = True
         self.mouse = None
         self._fitted = False
+        self.mark = None  # where an interrupted program starts again
         self.fingers = None  # middle and spread of two fingers
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
         self.over = Overlay(self)
@@ -394,6 +395,12 @@ class View3D(QOpenGLWidget):
             p.drawPolygon(QPolygonF([
                 QPointF(x, y), QPointF(x + 7, y - t), QPointF(x + 7, y - h),
                 QPointF(x - 7, y - h), QPointF(x - 7, y - t)]))
+        if self.mark:
+            q = self.project(self.mark)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(QColor(colors["accent"]), 3))
+            p.drawEllipse(q, 11, 11)
+            p.drawText(q + QPointF(16, 5), T("Reprise", "Restart"))
         # its height above the zero of the work
         foot = self.project((w["wx"], w["wy"], 0))
         if self.engine.connected() and self.pitch < 80 \

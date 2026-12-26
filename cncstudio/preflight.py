@@ -23,7 +23,8 @@ def number(key):
         return None
 
 
-def run(engine):
+def run(engine, at=None):
+    """at: block and line an interrupted program starts again from"""
     out = []
 
     def add(level, title, detail=""):
@@ -44,6 +45,17 @@ def run(engine):
     else:
         add(OK, T("Machine connectée et prête", "Machine connected, ready"))
 
+    if at:
+        if engine.connected() and number("22") and not engine.homed:
+            add(BLOCK, T("Origine machine à refaire", "Homing needed"),
+                T("Après une coupure ou une alarme, la machine ne sait plus "
+                  "où elle est.", "After a power cut or an alarm the machine "
+                  "no longer knows where it is."))
+        add(WARN, T("Le programme reprend en cours de route",
+                    "The program starts part way"),
+            T("Si vous avez changé la fraise, refaites d'abord le zéro Z. La "
+              "pièce ne doit pas avoir bougé.", "If you changed the cutter, "
+              "set the Z zero first. The work must not have moved."))
     # --- program
     cut, box = p.cutBounds(), p.allBounds()
     if cut is None:

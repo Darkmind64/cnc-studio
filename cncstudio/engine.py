@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The Sender of bCNC driven by Qt, with what the CAM tools expect of the
 application (gcode, editor, tools, refresh...)."""
+import copy
 import math
 import os
 import re
@@ -19,6 +20,7 @@ from ToolsPage import Tools
 from . import catalog, library
 from .i18n import T
 from .library import Library
+from .resume import Memory, job
 from .simulator import Simulator
 from .toolpath import Toolpath, reported, travel
 
@@ -130,6 +132,11 @@ class Engine(Sender):
         self._reports = 0
         self.recent = deque(maxlen=80)
         self.library = Library(self)
+        self.memory = Memory(self)
+        self.shift = None       # of a program resumed: block, shift, line
+        self.done0 = 0.0        # part done before it was resumed
+        self.asked = False      # the pause comes from the user
+        self.duration = 0.0
         CNC.vars["state"] = NOT_CONNECTED
         self.lastProcessedPath = 0
         self.timer = QTimer()
@@ -220,15 +227,25 @@ class Engine(Sender):
     # A tool runs for real, the result is kept or undone
     def previewTool(self, tool):
         self.cancelPreview()
+        self.defaults(tool)
         empty = [v[3] for v in tool.variables
                  if v[0] in catalog.REQUIRED.get(tool.name, ())
                  and not tool[v[0]]]
+        if tool.name in catalog.TWO and len(self.editor.blocks) < 2:
+            self.sig.failed.emit(T("Il faut deux blocs", "Two blocks needed"),
+                                 T("Sélectionnez deux formes dans l'onglet "
+                                   "Programme.", "Select two shapes in the "
+                                   "Program tab."))
+            return False
         if empty:
             self.sig.failed.emit(T("Valeurs à remplir", "Values to fill in"),
                                  "\n".join(empty))
             return False
         before = len(self.gcode.undoredo.undoList)
         old = {id(b) for b in self.gcode.blocks}
+        kept = [copy.copy(b) for b in self.gcode.blocks]
+        said, failed = [], False
+        self.sig.message.connect(said.append)
         try:
             tool.execute(self)
             for b in self.gcode.blocks:
@@ -238,11 +255,52 @@ class Engine(Sender):
                         self.deepen(b, abs(float(tool["depth"] or 0)))
         except Exception as e:
             Utils.addException()
+            failed = True
             self.sig.failed.emit(T("L'outil a échoué", "The tool failed"),
                                  f"{type(e).__name__}: {e}")
+        finally:
+            self.sig.message.disconnect(said.append)
+        blocks = self.gcode.blocks
+        if len(self.gcode.undoredo.undoList) == before and (
+                len(blocks) != len(kept) or any(
+                    list(a) != list(b) for a, b in zip(blocks, kept))):
+            # a tool that forgets the undo: its change is made again with it
+            new = list(blocks)
+            self.gcode.blocks = kept
+            self.gcode.addUndo(self.setBlocks(new))
         self.previewCount = before
         self.refresh()
-        return len(self.gcode.undoredo.undoList) > before
+        made = len(self.gcode.undoredo.undoList) > before
+        if not made and not failed:
+            self.sig.failed.emit(T("L'outil n'a rien produit",
+                                   "The tool made nothing"),
+                                 said[-1] if said else T(
+                "Vérifiez ses valeurs et les blocs sélectionnés.",
+                "Check its values and the selected blocks."))
+        return made
+
+    def setBlocks(self, blocks):
+        """Undoable, unlike setAllBlocksUndo whose result is a list"""
+        old, self.gcode.blocks = self.gcode.blocks, blocks
+        return self.setBlocks, old
+
+    @staticmethod
+    def defaults(tool):
+        """A number left empty takes its default, as the form shows"""
+        for v in tool.variables:
+            name, kind, default = v[:3]
+            if kind in ("float", "mm", "int") \
+                    and isinstance(tool[name] or "", str):
+                try:  # some defaults of bCNC are texts
+                    tool[name] = (int if kind == "int" else float)(
+                        tool[name] or default)
+                except (TypeError, ValueError):
+                    pass
+            if name == "FontFile" and not tool[name]:
+                for f in catalog.FONTS:
+                    if os.path.isfile(f):
+                        tool[name] = f
+                        break
 
     @staticmethod
     def complete(block):
@@ -463,13 +521,13 @@ class Engine(Sender):
         return self.ready() and not self.sline \
             and self.queue.empty()
 
-    def setZero(self, axes):
-        """During a move, the zero is set where it ends"""
+    def setZero(self, axes, value=0.0):
+        """Gives the position a value, or halves it. During a move, it is
+        done where it ends"""
         if not self.still():
             if self.canWait():
-                old = self.waiting[0] if self.waiting else ""
-                self.waiting = ["".join(a for a in "xyz"
-                                        if a in old + axes), None]
+                old = self.waiting[0] if self.waiting else {}
+                self.waiting = [{**old, **dict.fromkeys(axes, value)}, None]
                 self.sig.message.emit(T("Zéro réglé dès l'arrêt",
                                         "Zero set once stopped"))
                 self.sig.zero.emit()
@@ -477,10 +535,18 @@ class Engine(Sender):
         for line in self.foldG92():
             self.sendGCode(line)
         z = self.relief(CNC.vars["wx"], CNC.vars["wy"])
-        self.wcsSet(**{a: z if a == "z" else 0.0 for a in axes})
+        half = value == "half"
+        at = {a: CNC.vars["w" + a] / 2 if half else value for a in axes}
+        if "z" in at:
+            at["z"] += z
+        self.wcsSet(**at)
         self.zeroed.update(axes)
         names = ", ".join(a.upper() for a in axes)
-        self.sig.message.emit(T(f"Zéro réglé : {names}", f"Zero set: {names}"))
+        self.sig.message.emit(
+            T(f"Zéro au centre : {names}", f"Zero at the centre: {names}")
+            if half else
+            T(f"Zéro réglé : {names}", f"Zero set: {names}") if not value
+            else ", ".join(f"{a.upper()} = {v:g}" for a, v in at.items()))
         if "z" in axes:
             self.zCutter = self.passCutter
         if set(axes) & {"x", "y"} and self.mapDone():
@@ -505,8 +571,24 @@ class Engine(Sender):
         elif self.waiting[1] is None:  # wait for the final position
             self.waiting[1] = self._reports + 2
         elif self._reports >= self.waiting[1]:
-            axes, self.waiting = self.waiting[0], None
-            self.setZero(axes)
+            asked, self.waiting = self.waiting[0], None
+            for value in dict.fromkeys(asked.values()):
+                self.setZero("".join(a for a in asked if asked[a] == value),
+                             value)
+
+    # --- places of the machine, reached with the tool up
+    def goPlace(self, x, y):
+        """Machine coordinates. False if the machine can't go there"""
+        if not self.homed or not self.ready() or not (
+                self.spaces["x"][0] - 0.01 <= x <= self.spaces["x"][1] + 0.01
+                and self.spaces["y"][0] - 0.01 <= y
+                <= self.spaces["y"][1] + 0.01):
+            return False
+        top = self.spaces["z"][1] - 0.02
+        if CNC.vars["mz"] < top - 0.01:
+            self.sendGCode(f"G90G21G53G0Z{top:.3f}")
+        self.sendGCode(f"G90G21G53G0X{x:.3f}Y{y:.3f}")
+        return True
 
     # --- spindle by hand
     def spinning(self):
@@ -539,6 +621,11 @@ class Engine(Sender):
         t = self.table()
         safe = float(CNC.vars["safe"])
         return min(safe, t[1][2] - 0.02) if t else safe
+
+    def ceiling(self):
+        """Top of the travel in work coordinates, if known"""
+        t = self.table()
+        return t[1][2] - 0.02 if t else math.inf
 
     def mapDone(self):
         p = self.gcode.probe
@@ -581,9 +668,48 @@ class Engine(Sender):
         self.job = "program"
         self.manual = False
         self.aborted = False
+        self.shift, self.done0 = None, 0.0
         self.total = sum(len(b) for b in self.gcode.blocks if b.enable)
+        self.memory.begin()
         self.submit(self.gcode.compile(), sandbox=True,
                     python=self.pythonAllowed, job=True)
+
+    def startAt(self, block, line):
+        """The program again from a line. Raises ValueError if it can't"""
+        g, shift = job(self, block, line)
+        lines = [len(b) for b in self.gcode.blocks]
+        on = [b.enable for b in self.gcode.blocks]
+        before = sum(n for n, o in zip(lines[:block], on) if o) + line
+        self.job, self.manual, self.aborted = "program", False, False
+        self.memory.begin()
+        self.shift = block, shift, line
+        self.done0 = before / max(1, sum(n for n, o in zip(lines, on) if o))
+        self.total = sum(len(b) for b in g.blocks if b.enable)
+        self.submit(g.compile(), sandbox=True, python=False, job=True)
+
+    def complete_(self):
+        return not self.aborted and self.connected() \
+            and not CNC.vars.get("errline") \
+            and self.hwState() not in ("Alarm", "ALARM")
+
+    def progress(self):
+        """Part of the program done, 0 to 1"""
+        part = min(self._acked / max(self.total, 1), 1.0)
+        return self.done0 + (1 - self.done0) * part
+
+    def feedHold(self, event=None):
+        self.asked = True
+        super().feedHold()
+
+    def resume(self, event=None):
+        self.asked = False
+        super().resume()
+
+    def waits(self):
+        """The program itself waits for the user: tool change, M0"""
+        return self.running and self.job == "program" and (
+            self._toolChange or self.hwState() == "Hold" and not self.asked
+            and not self._purge)
 
     def scanMap(self):
         self.job = "map"
@@ -670,17 +796,25 @@ class Engine(Sender):
             self.sig.state.emit()
         if self.running != self._wasRunning:
             self._wasRunning = self.running
+            self.duration = now - self._t0
             self._t0 = now
+            if self.running:
+                self.asked = False
+            elif self.job == "program":
+                if self.complete_():
+                    self.memory.forget()
+                else:
+                    self.memory.note()
             self.sig.running.emit(self.running)
             if not self.running:
                 if self.job == "program":
-                    self.sig.finished.emit(
-                        not self.aborted and self.connected()
-                        and self.hwState() not in ("Alarm", "ALARM"))
+                    self.sig.finished.emit(self.complete_())
                 self.sig.zero.emit()
         if self.running:
             if self._pause:
                 self._t0 += now - self._last
+            elif self.job == "program" and now - self.memory.saved > 2:
+                self.memory.note()
             self.sig.progress.emit(self._acked, max(self.total, 1))
         self._last = now
 
@@ -689,7 +823,10 @@ class Engine(Sender):
         i = min(self._acked, len(self._paths)) - 1
         while i >= 0:
             if self._paths[i]:
-                return self._paths[i]
+                b, j = self._paths[i]
+                if self.shift and b == self.shift[0]:
+                    j = max(j + self.shift[1], self.shift[2])
+                return b, j
             i -= 1
         return None
 

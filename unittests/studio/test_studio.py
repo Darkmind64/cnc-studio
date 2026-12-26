@@ -19,11 +19,14 @@ qt = QApplication.instance() or QApplication([])
 from cncstudio.bootstrap import load  # noqa: E402
 
 Utils = load()
+import numpy as np  # noqa: E402
 from CNC import CNC  # noqa: E402
+from GCode import Block  # noqa: E402
 from cncstudio import awake, catalog, messages, preflight, touch  # noqa: E402
-from cncstudio import updater  # noqa: E402
+from cncstudio import passes, resume, sounds, updater  # noqa: E402
 from cncstudio.i18n import T  # noqa: E402
 from cncstudio.simulator import Simulator  # noqa: E402
+from cncstudio.toolpath import Toolpath  # noqa: E402
 from cncstudio.window import Settings, Window  # noqa: E402
 
 SAMPLE = os.path.join(REPO, "unittests", "screenshot", "sample.gcode")
@@ -945,7 +948,7 @@ class Studio(unittest.TestCase):
         self.assertTrue(wait(lambda: e.hwState() == "Run", 5))
         self.assertTrue(w.setup.zeros[0].isEnabled())
         w.setup.zeros[0].click()
-        self.assertEqual(e.waiting[0], "x")
+        self.assertEqual(e.waiting[0], {"x": 0.0})
         self.assertNotIn("x", e.zeroed)
         self.assertTrue(w.setup.zeros[0].text().endswith("…"))
         self.assertTrue(wait(lambda: "x" in e.zeroed, 10))
@@ -984,6 +987,289 @@ class Studio(unittest.TestCase):
             tool["depth"] = 0
             e.cancelPreview()
         self.assertEqual(self.failures, [])
+
+    def test_b1_every_tool_works_or_explains(self):
+        """With its default values, on a rectangle or two"""
+        e = self.e
+        e.library.setMachine("cubiko")
+        bad, said = [], []
+        real, messages.tell = messages.tell, lambda _p, a, b: said.append(
+            (tool.name, a, b))
+        self.addCleanup(setattr, messages, "tell", real)
+        for tool in e.tools.pluginList():
+            if tool.name in catalog.HIDDEN or tool.name in (
+                    "Spirograph", "Trochoidal", "Trochoidal 3D"):
+                continue
+            saved = dict(tool.values)
+            e.gcode.init()
+            e.gcode.headerFooter()
+            for x in (0, 10):
+                r = e.tools["SimpleRectangle"]
+                r["xstart"], r["xend"] = x, x + 20
+                e.previewTool(r)
+                e.keepPreview()
+            r["xstart"], r["xend"] = 0, 20
+            e.editor.selectAll()
+            self.failures.clear()
+            made = e.previewTool(tool)
+            if any("Error" in b for _a, b in self.failures) \
+                    or not made and not self.failures:
+                bad.append((tool.name, self.failures[:1]))
+            e.cancelPreview()
+            tool.values.clear()
+            tool.values.update(saved)
+            wait(lambda: False, 0.02)
+        self.failures.clear()
+        # a warning of bCNC about its own limits
+        said = [s for s in said if s[0] != "Trochoid_Path"]
+        self.assertEqual((bad, said), ([], []))
+
+    def test_b2_centre_and_typed_position(self):
+        w, e = self.w, self.e
+        e.library.setMachine("")
+        self.connect()
+        self.assertTrue(wait(e.still))
+        e.setZero("xyz")
+        self.assertTrue(wait(lambda: e.still() and CNC.vars["wx"] == 0))
+        self.assertTrue(w.setup.half["x"].isEnabled())
+        e.sendGCode("G90G21G0X-24")
+        self.assertTrue(wait(lambda: CNC.vars["wx"] == -24 and e.still()))
+        w.setup.half["x"].click()
+        self.assertTrue(wait(lambda: CNC.vars["wx"] == -12))
+        self.assertTrue(wait(e.still))
+        e.setZero("x", 5.5)
+        self.assertTrue(wait(lambda: CNC.vars["wx"] == 5.5))
+        self.assertEqual(self.failures, [])
+
+    def test_b3_places(self):
+        w, e, s = self.w, self.e, self.w.setup
+        e.close()
+        self.connect()
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and e.still()))
+        s.placeName.setText("Parking")
+        e.sendGCode("G90G21G53G0X-40Y-30")
+        e.sendGCode("G90G21G53G0Z-15")
+        self.assertTrue(wait(lambda: CNC.vars["mz"] == -15 and e.still()))
+        s.update_()
+        s.addPlace.click()
+        self.assertEqual(s.places(), [["Parking", -40.0, -30.0]])
+        e.sendGCode("G90G21G53G0X-80")
+        self.assertTrue(wait(lambda: CNC.vars["mx"] == -80 and e.still()))
+        s.update_()
+        s.placeGo[0].click()
+        self.assertTrue(wait(lambda: CNC.vars["mx"] == -40 and e.still()))
+        self.assertGreater(CNC.vars["mz"], -0.1)  # went up, stays there
+        self.assertFalse(e.goPlace(50, 0))
+        s.places().clear()
+        e.library.save()
+        s.showPlaces()
+
+    def resumable(self):
+        e = self.e
+        e.library.setMachine("")
+        e.close()
+        self.connect()
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and e.still()))
+        e.sendGCode("G90G21G53G0Z-20")
+        self.assertTrue(wait(lambda: CNC.vars["mz"] == -20 and e.still()))
+        e.setZero("xyz")
+        self.assertTrue(wait(lambda: CNC.vars["wz"] == 0 and e.still()))
+        e.gcode.init()
+        r = e.tools["SimpleRectangle"]
+        r["xend"], r["yend"], r["depth"] = -60, -50, 1.0
+        old = CNC.vars["cutfeed"]
+        CNC.vars["cutfeed"] = 1500
+        e.previewTool(r)
+        e.keepPreview()
+        CNC.vars["cutfeed"] = old
+        r["xend"], r["yend"], r["depth"] = 20, 40, 0
+
+    def test_b4_start_again_after_a_stop(self):
+        w, e = self.w, self.e
+        self.resumable()
+        done = []
+        e.sig.finished.connect(done.append)
+        e.start()
+        self.assertTrue(wait(lambda: CNC.vars["wz"] < -0.35
+                             and CNC.vars["wy"] < -10, 60))
+        w.stop()
+        self.assertTrue(wait(lambda: done and e.free(), 10))
+        self.assertEqual(done, [False])
+        at = [CNC.vars["w" + a] for a in "xyz"]
+        self.assertTrue(e.memory.matches())
+        m = w.machining
+        self.assertFalse(m.resumeCard.isHidden())
+        # the line found holds the place where the machine stands
+        rows, segs = resume.cuts(e.path)
+        s = e.path.seg[segs[m.at][0]]
+        for k in range(3):
+            self.assertLessEqual(min(s[k], s[k + 3]) - 0.3, at[k])
+            self.assertGreaterEqual(max(s[k], s[k + 3]) + 0.3, at[k])
+        self.assertEqual(tuple(w.view.mark), tuple(map(float, s[:3])))
+        if e.hwState() != "Idle":
+            e.unlock()
+        self.assertTrue(wait(lambda: e.still()))
+        # what is sent: up, spindle, over the place, down at the slow feed
+        job, _shift = resume.job(e, *rows[m.at])
+        sent = [str(x) for x in job.compile()]
+        up = next(i for i, x in enumerate(sent) if x.startswith("G0Z"))
+        over = next(i for i, x in enumerate(sent) if x.startswith("G0X"))
+        spin = next(i for i, x in enumerate(sent) if x.startswith("M3"))
+        down = next(i for i, x in enumerate(sent) if x.startswith("G1Z"))
+        self.assertTrue(up < spin < over < down, sent)
+        self.assertIn("F" + f"{CNC.vars['cutfeedz']:g}", sent[down])
+        low = min(e.path.seg[:, 5])
+        done.clear()
+        e.startAt(*rows[m.at])
+        self.assertGreater(e.progress(), 0.2)
+        self.assertTrue(wait(lambda: done, 90))
+        self.assertEqual((done, self.failures), ([True], []))
+        self.assertFalse(e.memory.matches())
+        self.assertLess(low, -0.9)
+        self.assertTrue(m.resumeCard.isHidden())
+
+    def test_b5_restart_restores_the_modes(self):
+        e = self.e
+        e.gcode.init()
+        b = Block("t")
+        b.extend(["G20 G90", "M4 S7000", "M8", "G0 Z0.2", "G0 X1 Y1",
+                  "G1 Z-0.1 F5", "G91", "X0.5 F20", "G2 X0.2 I0.1",
+                  "X0.2 I0.1", "G1 Y0.5"])
+        e.gcode.blocks.append(b)
+        e.refresh()
+        job, shift = resume.job(e, 0, 9)
+        text = [str(x) for x in job.blocks[0]]
+        self.assertEqual(text[-2:], ["G2 X0.2 I0.1", "G1 Y0.5"])
+        self.assertIn("G0X43.18Y25.4", text)
+        self.assertIn("M4S7000", text)
+        self.assertIn("M8", text)
+        self.assertEqual(text[-4:-2], ["G20", "G91"])
+        self.assertIn("G1F508", text)
+        p = Toolpath()
+        p.build(job)
+        self.assertFalse(p.errors)
+        np.testing.assert_allclose(p.seg[-1][3:], e.path.seg[-1][3:],
+                                   atol=1e-3)
+        b.insert(0, "G92 X0")
+        e.refresh()
+        with self.assertRaises(ValueError):
+            resume.job(e, 0, 10)
+        e.gcode.init()
+        e.refresh()
+
+    def test_b6_restart_needs_homing_after_a_power_cut(self):
+        w, e = self.w, self.e
+        self.resumable()
+        e.start()
+        self.assertTrue(wait(lambda: CNC.vars["wz"] < -0.35, 60))
+        self.assertTrue(wait(lambda: os.path.exists(e.memory.path), 10))
+        again = resume.Memory(e)  # as read by the next start
+        self.assertEqual(again.data["key"], e.memory.key)
+        e.close()
+        self.assertTrue(wait(lambda: not e.running))
+        self.assertFalse(w.machining.resumeCard.isHidden())
+        self.connect()
+        e.homed = False
+        found = {t: lv for lv, t, _d in preflight.run(
+            e, w.machining.rows[w.machining.at])}
+        self.assertEqual(found.get(T("Origine machine à refaire",
+                                     "Homing needed")), "block")
+        w.machining.forget()
+        self.assertFalse(os.path.exists(e.memory.path))
+
+    def test_b7_notices(self):
+        w, e = self.w, self.e
+        self.connect()
+        self.assertTrue(wait(e.still))
+        e.gcode.init()
+        b = Block("t")
+        b.extend(["G21 G90 G1 F2000 X1", "M0", "X0"])
+        e.gcode.blocks.append(b)
+        e.refresh()
+        w.notice.hide()
+        sounds.last = None
+        w.watcher.finished(True)
+        self.assertEqual(sounds.last, "done")
+        self.assertTrue(w.notice.isVisible())
+        # STOP stays free
+        at = w.notice.geometry()
+        bar = w.bStop.mapTo(w.centralWidget(), QPoint(0, 0))
+        self.assertFalse(at.contains(bar))
+        QTest.mouseClick(w.notice, Qt.MouseButton.LeftButton)
+        self.assertFalse(w.notice.isVisible())
+        for kind in sounds.NOTES:
+            self.assertGreater(os.path.getsize(sounds.make(kind)), 5000)
+        w.watcher.before = "Run"
+        old = CNC.vars["state"]
+        CNC.vars["state"] = "Alarm"
+        w.watcher.look()
+        self.assertEqual(sounds.last, "alarm")
+        CNC.vars["state"] = old
+        w.notice.hide()
+
+    def test_b8_slots(self):
+        def outline(size, length):
+            from shapely.geometry import LineString
+            return list(LineString([(5, 5), (5 + length, 5)]).buffer(
+                size / 2).exterior.coords)
+        e = self.e
+        lib = e.library
+        for size, name, d in ((2.0, "2", 2.0), (3.0, "2", 2.0)):
+            c = next(c for c in lib.cutters if c["kind"] == "mill"
+                     and c["diameter"] == d)
+            lib.apply(c)
+            e.gcode.init()
+            b = Block("slot")
+            b.extend(passes.slot(outline(size, 6), c, 1.8))
+            e.gcode.blocks.append(b)
+            e.refresh()
+            lo, hi = e.path.cutBounds()
+            self.assertAlmostEqual(lo[2], -1.8, 3)
+            # the cutter reaches the edge and never goes beyond
+            for k, edge in ((0, 5 - size / 2), (1, 5 - size / 2)):
+                self.assertAlmostEqual(lo[k] - d / 2, edge, 1)
+                self.assertGreaterEqual(lo[k] - d / 2, edge - 0.03)
+            self.assertEqual(e.path.sinkingRapids, 0)
+            self.assertTrue(e.path.feedFirst)
+        lib.apply()
+        e.gcode.init()
+        e.refresh()
+
+    def test_b9_slots_of_a_board(self):
+        folder = tempfile.mkdtemp()
+        board = os.path.join(HERE, "board")
+        for f in os.listdir(board):
+            with open(os.path.join(board, f)) as a, \
+                    open(os.path.join(folder, f), "w") as b:
+                text = a.read()
+                if f.endswith(".drl"):
+                    text = text.replace("T2C3.000", "T2C3.000\nT3C1.000"
+                                        "\nT4C0.500").replace("M30", (
+                                            "T3\nX110.0Y-70.0G85X113.0"
+                                            "Y-70.0\nT4\nX118.0Y-70.0G85"
+                                            "X120.0Y-70.0\nM30"))
+                b.write(text)
+        c = self.w.prepare.circuit
+        c.openFolder(folder)
+        self.e.gcode.resetModified()
+        c.make()
+        self.assertEqual(self.failures, [])
+        titles = [p.title for p in c.passes]
+        slots = [t for t in titles if t.startswith(T("Trous oblongs",
+                                                     "Slots"))]
+        self.assertEqual(len(slots), 1, titles)
+        self.assertEqual(titles.index(slots[0]), len(titles) - 2)
+        self.assertEqual(len(c.notes), 1)  # 0.5 mm: no cutter fits
+        p = c.passes[-2]
+        c.load(p)
+        lo, hi = self.e.path.cutBounds()
+        self.assertAlmostEqual(hi[0] - lo[0], 3.0, 1)
+        self.assertAlmostEqual(hi[1] - lo[1], 0.0, 1)
+        c.closed()
+        self.e.gcode.init()
+        self.e.refresh()
 
     def test_9f_width_of_a_pointed_bit(self):
         from cncstudio import library
