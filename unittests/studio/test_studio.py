@@ -2464,7 +2464,9 @@ class Studio(unittest.TestCase):
     def testConsoleDuringProgram(self):
         w, e = self.w, self.e
         self.at(-200, -150, -20)
-        self.openText("M3S900\nG1X30F60\nM5\n")
+        # the simulated machine tells its position at the end of a move
+        self.openText("M3S900\nG1F300\n" + "\n".join(
+            f"X{x}" for x in range(2, 80, 2)) + "\nM5\n")
         e.start()
         self.assertTrue(wait(lambda: CNC.vars["wx"] > 1, 30))
         w.entry.setText("$$")
