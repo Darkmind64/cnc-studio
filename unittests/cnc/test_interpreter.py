@@ -85,6 +85,15 @@ class TestSandbox(unittest.TestCase):
         self.assertIsNone(interpret("%", scope()))
         self.assertIsNone(interpret("(comment) ; more", scope()))
 
+    def test_nested_comment(self):
+        for line, sent in (
+                ("(-- Scale (x 0.15 : 1.0),(y 0.15 : 1.0) -- )", None),
+                ("G1 X1 (tool (3 mm) flat) Y2", "G1 X1  Y2"),
+                ("(a) G1 X1 (b)", "G1 X1"),
+                ("G1 X1 (not closed :( ) Y2", "G1 X1  Y2")):
+            with self.subTest(line=line):
+                self.assertEqual(interpret(line, scope()), sent)
+
     def test_not_allowed(self):
         for line in ("%_a=1", "%%import os", "!", "STOP", "RUN now"):
             with self.subTest(line=line), self.assertRaises(Refused):
@@ -132,6 +141,10 @@ class TestPreview(unittest.TestCase):
         self.assertEqual(cmds, [None, ["G0", "X17.5", "Y35"], None,
                                 ["HOME"]])
         self.assertEqual(gcode.vars, {})  # the session is not changed
+
+    def test_space_in_word(self):
+        _gcode, cmds = self.preview("G1 X 1.4 Y-9", "G1 X [1+1] (a b) Y 2")
+        self.assertEqual(cmds, [["G1", "X1.4", "Y-9"], ["G1", "X2", "Y2"]])
 
 
 if __name__ == "__main__":

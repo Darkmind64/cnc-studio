@@ -27,11 +27,12 @@ class TestBlock(unittest.TestCase):
     def test_write_and_read_back(self):
         # a disabled block is saved commented out, its header restores it
         block = Block("part")
-        block.extend(["g0 x1 (start)", "g1 x2"])
+        block.extend(["g0 x1 (start)", "g1 x[1+2]"])
         block.enable, block.expand, block.color = False, True, "red"
         f = io.StringIO()
         block.write(f)
         self.assertIn("(Block-X: g0 x1 [start])", f.getvalue())
+        self.assertIn(r"(Block-X: g1 x\[1+2\])", f.getvalue())
         read = Block()
         for line in f.getvalue().splitlines():
             read.append(line)
@@ -235,6 +236,10 @@ class TestCompile(unittest.TestCase):
             (["G1 X1 F100", "G2 X3 I1", "G0 X0", "G98 G1 X5 F200"], True),
             (["G0 X99"], False))
         self.assertEqual(out, ["G1X1F100", "G2X3I1F100", "G0X0", "G1X5F200"])
+
+    def test_nested_comment(self):
+        out = self.compile((["G1 X1 (tool (3 mm) flat) Y2"], True))
+        self.assertEqual(out, ["G1X1Y2"])
 
 
 if __name__ == "__main__":

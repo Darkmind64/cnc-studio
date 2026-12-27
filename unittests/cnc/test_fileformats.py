@@ -1,6 +1,8 @@
+import io
 import os
 import re
 import shutil
+import struct
 import sys
 import tempfile
 import unittest
@@ -11,6 +13,7 @@ import pathfix  # noqa: F401,E402
 import fileformats  # noqa: E402
 from bmath import Vector  # noqa: E402
 from bpath import Path, Segment  # noqa: E402
+from bstl import ASCII_STL_Writer, Binary_STL_Writer  # noqa: E402
 from CNC import CNC  # noqa: E402
 from GCode import GCode  # noqa: E402
 
@@ -174,6 +177,20 @@ class TestFormats(unittest.TestCase):
         self.assertAlmostEqual(xmax - xmin, 40, places=3)
         self.assertAlmostEqual(ymax - ymin, 20, places=3)
 
+    def test_svg_block_name_with_consecutive_hyphens(self):
+        name = "part--A---profile"
+        gcode = GCode()
+        gcode.addBlockFromString(name, "g0 x0 y0\ng1 x40 y20")
+        filename = self.file("hyphens.svg")
+        self.assertTrue(fileformats.find(filename, "save").save(
+            gcode, filename))
+        self.assertEqual(gcode.blocks[0].name(), name)
+        back = GCode()
+        fileformats.find(filename).load(back, filename)
+        xmin, ymin, xmax, ymax = self.bbox(back)
+        self.assertAlmostEqual(xmax - xmin, 40, places=3)
+        self.assertAlmostEqual(ymax - ymin, 20, places=3)
+
     def test_svg_roundtrip_arcs(self):
         # 270 degrees clockwise around the origin and a full circle,
         # after a Header with no motion (it was exported as a lone "Z",
@@ -205,6 +222,22 @@ class TestFormats(unittest.TestCase):
         fileformats.find(filename).load(gcode, filename)
         k = 25.4 / 96  # mm per px
         self.assertBox(self.bbox(gcode), (-10 * k, -10 * k, 10 * k, 10 * k))
+
+    def test_svg_enter_exit(self):
+        # every subpath is entered and exited, like in the other imports
+        filename = self.file("two.svg")
+        with open(filename, "w") as f:
+            f.write('<svg xmlns="http://www.w3.org/2000/svg">'
+                    '<path d="M0 0 H96 M0 96 H96"/><path d="M5 5"/></svg>')
+        gcode = GCode()
+        fileformats.find(filename).load(gcode, filename)
+        self.assertEqual(len(gcode.blocks), 1)  # nothing to cut in the other
+        for i, y in enumerate(("0", "-25.4")):
+            path = gcode.blocks[0][i * 7:i * 7 + 7]
+            self.assertEqual(path[:4],
+                             ["g0 z3", f"g0 x0 y{y}", "g0 z0", "(entered)"])
+            self.assertTrue(path[4].startswith(f"g1 x25.4 y{y} z0 f"))
+            self.assertEqual(path[5:], ["(exiting)", "g0 z3"])
 
     def test_import_keeps_existing_blocks(self):
         filename = self.file("square.dxf")
@@ -272,6 +305,26 @@ class TestFormats(unittest.TestCase):
         self.assertNotIn(b"Producer = ", data)
         data = bg.encode_bgcode("G1 X10 E1\n")
         self.assertIn(b"Producer=PrusaSlicer (bCNC)", data)
+
+    def test_stl_degenerate_facet(self):
+        flat = [(0, 0, 0), (1, 0, 0), (2, 0, 0)]
+        triangle = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]
+        for writer_type, stream in [(ASCII_STL_Writer, io.StringIO()),
+                                    (Binary_STL_Writer, io.BytesIO())]:
+            with self.subTest(writer=writer_type):
+                writer = writer_type(stream)
+                writer.add_faces([flat, triangle])
+                writer.close()
+                data = stream.getvalue()
+                if isinstance(data, bytes):
+                    self.assertEqual(struct.unpack_from("<I", data, 80), (2,))
+                    self.assertEqual(struct.unpack_from("<3f", data, 84),
+                                     (0, 0, 0))
+                    self.assertEqual(struct.unpack_from("<3f", data, 134),
+                                     (0, 0, 1))
+                else:
+                    self.assertIn("facet normal 0.0000 0.0000 0.0000", data)
+                    self.assertEqual(data.count("facet normal"), 2)
 
     def test_probe_stl_xyz(self):
         gcode = GCode()

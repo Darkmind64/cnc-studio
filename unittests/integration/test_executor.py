@@ -12,6 +12,7 @@ import pathfix  # noqa: F401,E402
 
 import Utils  # noqa: E402
 from CNC import CNC  # noqa: E402
+from GCode import Line  # noqa: E402
 from Pendant import PENDANT_COMMANDS  # noqa: E402
 from Sender import Sender  # noqa: E402
 
@@ -135,6 +136,12 @@ class TestExecutor(unittest.TestCase):
         self.s._toolChange = False
         self.s.idle()
         self.assertEqual(self.s.sent(), ["G0 X2", "M61 Q3", "G0 X3"])
+
+    def test_nested_comment_not_sent(self):
+        # #2047: the rest of the comment was sent, error:1 aborted the job
+        comment = "(---- Scale (x 0.15 : 1.0),(y 0.15 : 1.0) ---- )"
+        self.s.submit([comment, "G0 Z3"], job=True)
+        self.assertEqual(self.s.sent(), ["G0 Z3"])
 
     def test_dialog_does_not_feed_more(self):
         # entry() runs the event loop: no line after it fed meanwhile
@@ -264,6 +271,49 @@ class TestExecutor(unittest.TestCase):
                                 "sample.gcode")
         self.s.load(filename)
         self.assertFalse(self.s.pythonAllowed)
+
+    # Single step mode (#1272)
+    def step(self, *lines):
+        self.s.singleStep = True
+        self.s.submit([Line(line, (0, i)) for i, line in enumerate(lines)],
+                      job=True)
+
+    def test_single_step_waits_for_resume(self):
+        self.step("G0 X1", "(comment)", "G0 X2", "G0 X3")
+        self.assertEqual(self.s.sent(), ["G0 X1"])
+        self.s.feed()
+        self.assertFalse(self.s._stepWait)  # still moving
+        self.s.idle()
+        self.assertTrue(self.s._stepWait)
+        self.assertEqual(self.s.sent(), [])
+        self.s.pause()  # the button: next line, not a feed hold
+        self.s.feed()
+        self.assertFalse(self.s._pause)
+        self.assertEqual(self.s.sent(), ["G0 X2"])
+        # switched off: the rest runs
+        self.s.idle()
+        self.s.singleStep = False
+        self.s.pause()
+        self.s.feed()
+        self.assertEqual(self.s.sent(), ["G0 X3"])
+        self.s.idle()
+        self.s.idle()  # the %wait at the end of the job
+        self.assertFalse(self.s.running)
+
+    def test_single_step_stop(self):
+        self.step("G0 X1", "G0 X2")
+        self.s.idle()
+        self.assertTrue(self.s._stepWait)
+        self.s.stopRun()
+        self.assertFalse(self.s._stepWait)
+        self.s.feed()
+        self.assertEqual(self.s.sent(), [])
+
+    def test_single_step_only_lines_of_the_file(self):
+        # not a probe scan, a tool change or a macro
+        self.s.singleStep = True
+        self.s.submit(["G38.2 Z-1 F10", "G0 Z1"], job=True)
+        self.assertEqual(self.s.sent(), ["G38.2 Z-1 F10", "G0 Z1"])
 
     def test_tool_change_has_no_job_variables(self):
         CNC.toolPolicy, policy = 3, CNC.toolPolicy
