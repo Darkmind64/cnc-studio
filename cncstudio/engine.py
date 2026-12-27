@@ -2,9 +2,11 @@
 """The Sender of bCNC driven by Qt, with what the CAM tools expect of the
 application (gcode, editor, tools, refresh...)."""
 import copy
+import io
 import math
 import os
 import re
+import threading
 import time
 from collections import deque
 from queue import Empty
@@ -17,7 +19,7 @@ from CNC import CNC, WCS
 from Sender import Sender, NOT_CONNECTED
 from ToolsPage import Tools
 
-from . import autostart, catalog, library
+from . import autostart, catalog, library, store
 from .check import Check
 from .i18n import T
 from .library import Library
@@ -27,6 +29,7 @@ from .toolpath import Toolpath, reported, travel
 
 SIMULATED = "sim"  # port of the simulated machine
 SPINDLE = b"\x9e"   # stops or starts the spindle during a hold
+HOME_MODES = "G21G90G17G94"  # mm, absolute, XY plane, feed by minute
 
 
 class Signals(QObject):
@@ -42,6 +45,7 @@ class Signals(QObject):
     zero = Signal()                 # work zero or relief changed
     homed = Signal()                # the table is now located
     checked = Signal(object)        # the Check the machine has done
+    lost = Signal(bool)             # link gone, True while it may move
 
 
 class Selection:
@@ -92,6 +96,24 @@ class Selection:
         self.blocks = []
 
 
+class Canvas:
+    """What the V-carving asks of the simulator of bCNC, CNCCanvas"""
+
+    def __init__(self, engine):
+        self.tools = engine.tools
+
+    def millParams(self, key):
+        """Shape, radius, slope and radius of the tip of a cutter"""
+        em = self.tools["EndMill"]
+        shape, r = em.get(key, "shape"), float(em.get(key, "diameter")) / 2
+        if shape != "V-cutting":
+            return shape, r, 0.0, 0.0
+        half = math.radians(max(1.0, min(float(em.get(key, "angle") or 90),
+                                         179.0)) / 2)
+        return (shape, max(r, float(em.get(key, "axis")) / 2),
+                1 / math.tan(half), r)
+
+
 class Engine(Sender):
     TICK = 50  # ms
 
@@ -101,6 +123,7 @@ class Engine(Sender):
         self.sig = Signals()
         self.editor = Selection(self)
         self.tools = Tools(self.gcode)
+        self.canvas = Canvas(self)
         for name in catalog.SHAPES:
             self.tools[name].variables.append(
                 ("depth", "mm", 0, T("Profondeur (0 : en surface)",
@@ -108,6 +131,9 @@ class Engine(Sender):
                  T("Atteinte en plusieurs passes, selon la fraise choisie",
                    "Reached in several passes, from the chosen cutter")))
         self.tools.loadConfig()
+        # A program without G21 or G17 would run in the modes the one before
+        # left: a file in mm after one in inches came out 25 times too large
+        self.gcode.cnc.startup = HOME_MODES
         self.path = Toolpath()
         self.zeroed = set()  # axes given a zero since the connection
         self.waiting = None  # zero asked during a move: [axes, reports]
@@ -137,6 +163,13 @@ class Engine(Sender):
         self.halt = None        # spindle stopped by a pause
         self.check = None       # the machine reads the program
         self.struck = False     # emergency stop used, not homed since
+        self.astray = False     # stopped at once: steps may be missing
+        self.gone = None        # link lost, from its thread
+        self.silent = False     # no answer any more
+        self._low = {}          # axis: the zero is at the switch
+        self._modes = None      # to give back after a program
+        self._kept = ""         # settings as last written
+        self._keptAt = time.time()
         self._pressed = False
         self.options = ""       # build options GRBL reports with $I
         self._homing = None     # [start, status reports to wait for]
@@ -174,7 +207,8 @@ class Engine(Sender):
             self.setStatus(data)
 
     def setStatus(self, msg, force_update=False):
-        self.sig.message.emit(str(msg))
+        self.sig.message.emit(re.sub(r"\.\.done$", T(" : terminé", ": done"),
+                                     str(msg)))
 
     def refused(self, errors):
         super().refused(errors)
@@ -388,6 +422,8 @@ class Engine(Sender):
         self.zeroed.clear()
         for k in [k for k in CNC.vars if k.startswith("grbl_")]:
             del CNC.vars[k]  # of the machine before
+        for k in WCS:
+            CNC.vars.pop(k, None)
         address = device
         if device == SIMULATED:
             self.simulator = Simulator()
@@ -398,10 +434,15 @@ class Engine(Sender):
         self.struck = self._pressed = False
         self._homing = None
         self.unknown = None
+        # left by a link lost during a program: the questions below would be
+        # dropped, and the machine never known
+        self._stop = self._abort = False
+        self.emptyQueue()
         self.open(address, baud)
         if not self.simulator:
             self.unknown = self._reports, (device, baud, controller)
         self.sendGCode("$$")
+        self.mcontrol.viewParameters()
         self.mcontrol.viewBuild()
         Utils.addSection("Connection")
         Utils.setStr("Connection", "port", device)
@@ -410,6 +451,12 @@ class Engine(Sender):
         self.sig.state.emit()
 
     def close(self):
+        # By its own thread: the cable was unplugged, or the machine is off
+        alone = threading.current_thread() is not threading.main_thread()
+        moving = self.running or self.hwState() in (
+            "Run", "Jog", "Home", "Hold", "Door")
+        if alone:
+            self.aborted = self.aborted or self.running
         super().close()
         if self.simulator:
             self.simulator.close()
@@ -421,7 +468,12 @@ class Engine(Sender):
         self.guard = self.halt = self.check = None
         self.closed = self.struck = self._pressed = False
         self.homed, self.spaces, self._homing = False, {}, None
-        self.sig.state.emit()
+        self._modes, self.silent = None, False
+        if alone:  # the next tick tells it, on the thread of the window
+            self.astray = self.astray or moving
+            self.gone = moving
+        else:
+            self.sig.state.emit()
 
     # --- machine space -----------------------------------------------------
     # After homing, GRBL counts from -travel to 0 whatever the corner, or
@@ -447,8 +499,34 @@ class Engine(Sender):
             self.log.put((Sender.MSG_ERROR, line))
             return
         if alarm and line.strip().split(":")[-1] not in ("2", "4", "5"):
-            self.homed, self.spaces = False, {}  # the position is lost
+            self.stray()
         super().error(line, failed, alarm)
+
+    def stray(self):
+        """Stopped at once: where the tool is is no longer known. Homing
+        finds it, the zeros of the work are then right again. Without it
+        they have to be set again"""
+        self.homed, self.spaces = False, {}
+        self.astray = True
+        if not library.grbl("22"):
+            self.zeroed.clear()
+
+    def lostPlace(self):
+        """What has to be done before a program: "home", "zero" or ''"""
+        if not self.astray or not self.connected():
+            return ""
+        if library.grbl("22"):
+            return "home"
+        return "" if self.zeroed >= set("xyz") else "zero"
+
+    def respace(self):
+        """Another machine profile: its travel counts at once"""
+        if self.homed and self._low:
+            spaces = self._findSpaces()
+            if spaces != self.spaces:
+                self.spaces = spaces
+                self.sig.homed.emit()
+                self.sig.zero.emit()
 
     def _checkHoming(self, now):
         start, reports = self._homing
@@ -460,7 +538,10 @@ class Engine(Sender):
             self._homing = None
             if self.hwState() == "Idle":
                 self.homed = True
-                self.struck = False
+                self.struck = self.astray = False
+                # the zero of an axis is where it stands, or at the far end
+                self._low = {a: CNC.vars["m" + a] > -(
+                    reported(a) or travel(a)) / 2 for a in "xyz"}
                 self.spaces = self._findSpaces()
                 self.sig.homed.emit()
                 self.sig.state.emit()
@@ -477,7 +558,7 @@ class Engine(Sender):
                 out[a] = -size, 0.0
                 continue
             full = reported(a) or size
-            if CNC.vars["m" + a] > -full / 2:  # zero at the switch
+            if self._low[a]:  # zero at the switch
                 out[a] = 0.0, size
             else:
                 out[a] = -full, size - full
@@ -503,6 +584,23 @@ class Engine(Sender):
             if high[k] > t[1][k] + 0.01:
                 out.append(f"{a.upper()}+: {high[k] - t[1][k]:.1f} mm")
         return out
+
+    def reach(self):
+        """Lowest and highest place the program asks for, from the active
+        work zero, and the zeros it names that are not known"""
+        used, p = self.path.zeros(), WCS.index(CNC.vars["WCS"])
+        here, shifts, missing = CNC.vars.get(WCS[p]), {}, []
+        for n in used:
+            if n == p + 1:
+                continue
+            other = CNC.vars.get(WCS[n - 1])
+            if here is None or other is None:
+                missing.append(WCS[n - 1])
+            else:
+                shifts[n] = [float(b) - float(a)
+                             for a, b in zip(here[:3], other[:3])]
+        return (self.path.reach(shifts) if shifts else
+                self.path.allBounds()), missing
 
     def diagnostic(self):
         """Text to join to a problem report"""
@@ -568,6 +666,8 @@ class Engine(Sender):
             at["z"] += z
         self.wcsSet(**at)
         self.zeroed.update(axes)
+        if self.zeroed >= set("xyz") and not library.grbl("22"):
+            self.astray = False
         names = ", ".join(a.upper() for a in axes)
         self.sig.message.emit(
             T(f"Zéro au centre : {names}", f"Zero at the centre: {names}")
@@ -698,6 +798,7 @@ class Engine(Sender):
         self.shift, self.done0 = None, 0.0
         self.total = sum(len(b) for b in self.gcode.blocks if b.enable)
         self.memory.begin()
+        self.keepModes()
         self.submit(self.gcode.compile(), sandbox=True,
                     python=self.pythonAllowed, job=True)
 
@@ -709,10 +810,16 @@ class Engine(Sender):
         before = sum(n for n, o in zip(lines[:block], on) if o) + line
         self.job, self.manual, self.aborted = "program", False, False
         self.memory.begin()
+        self.keepModes()
         self.shift = block, shift, line
         self.done0 = before / max(1, sum(n for n, o in zip(lines, on) if o))
         self.total = sum(len(b) for b in g.blocks if b.enable)
         self.submit(g.compile(), sandbox=True, python=False, job=True)
+
+    def keepModes(self):
+        """The ones to give back once a program ends or is stopped: the
+        zeros, the moves and the positions shown rely on them"""
+        self._modes = HOME_MODES + CNC.vars["WCS"]
 
     def complete_(self):
         return not self.aborted and self.connected() \
@@ -807,7 +914,7 @@ class Engine(Sender):
         pressed = self.estop()
         if pressed and not self._pressed:
             self.struck = self.aborted = True
-            self.homed, self.spaces = False, {}
+            self.stray()
         if pressed != self._pressed:
             self._pressed = pressed
             self.sig.state.emit()
@@ -943,6 +1050,18 @@ class Engine(Sender):
              Sender.MSG_RECEIVE: "receive", Sender.MSG_OK: "ok",
              Sender.MSG_ERROR: "error", Sender.MSG_RUNEND: "end"}
 
+    def keep(self):
+        """The settings on disk as soon as they change, not only when the
+        program ends: it may end by a power cut"""
+        self.tools.saveConfig()
+        Utils.setStr("Studio", "safe", str(CNC.vars["safe"]))
+        Utils.config.set("bCNC", "version", Utils.__version__)
+        out = io.StringIO()
+        Utils.config.write(out)
+        if out.getvalue() != self._kept:
+            store.write(Utils.iniUser, out.getvalue())
+            self._kept = out.getvalue()
+
     def tick(self):
         self._ticking = True
         try:
@@ -952,6 +1071,24 @@ class Engine(Sender):
 
     def _tick(self):
         now = time.time()
+        if self.gone is not None:
+            moving, self.gone = self.gone, None
+            self.sig.lost.emit(moving)
+            self.sig.state.emit()
+        # GRBL answers nothing during its homing
+        silent = self._noReply and self.connected() and not self._homing \
+            and not self.unknown and self.hwState() != "Home"
+        if silent != self.silent:
+            self.silent = silent
+            if silent:
+                self.sig.lost.emit(self.running or self.hwState() in (
+                    "Run", "Jog", "Home"))
+        if now - self._keptAt > 5 and not self.running:
+            self._keptAt = now
+            try:
+                self.keep()
+            except OSError:
+                pass  # held by another program: again in 5 s
         while time.time() - now < 0.03:
             try:
                 kind, line = self.log.get_nowait()
@@ -1006,7 +1143,16 @@ class Engine(Sender):
             self.sig.probe.emit()
         self._cycleStartRun = False  # Start only after the checks, on screen
         if self._purge:
-            next(self._purge, None)
+            if self.serial is not None:
+                next(self._purge, None)
+            else:  # unplugged: nothing left to purge
+                self._purge, self.cleanAfter = None, False
+                self._held.clear()
+                self.runEnded()
+                self.stopProbe()
+        if self._modes and self.still() and CNC.vars["G"]:
+            modes, self._modes = self._modes, None
+            self.sendGCode(modes)
         if self.free() != self._wasFree:
             self._wasFree = not self._wasFree
             self.sig.state.emit()
@@ -1058,12 +1204,11 @@ class Engine(Sender):
     def shutdown(self):
         self.timer.stop()
         self.close()
-        self.tools.saveConfig()
-        self.saveConfig()
-        Utils.setStr("Studio", "safe", str(CNC.vars["safe"]))
-        Utils.config.set("bCNC", "version", Utils.__version__)
-        with open(Utils.iniUser, "w", encoding="utf-8") as f:
-            Utils.config.write(f)
+        try:
+            self.saveConfig()
+            self.keep()
+        except OSError:
+            Utils.addException()
 
 
 def ports():

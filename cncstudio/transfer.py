@@ -7,7 +7,7 @@ import time
 
 import Utils
 
-from . import library, macros
+from . import library, macros, store
 from .i18n import T
 
 FORMAT = "cncstudio-settings"
@@ -23,10 +23,7 @@ def data(lib):
 
 
 def save(lib, path):
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data(lib), f, ensure_ascii=False, indent=1)
-    os.replace(tmp, path)
+    store.writeJson(path, data(lib))
 
 
 def backup(lib):
@@ -63,7 +60,8 @@ def readMachine(m):
                 x=real(m["x"], 1, 5000), y=real(m["y"], 1, 5000),
                 z=real(m["z"], 1, 5000), feed=some(m.get("feed"), 50000),
                 rpm=some(m.get("rpm"), 100000),
-                homing=bool(m.get("homing")), baud=int(real(
+                homing=None if m.get("homing") is None
+                else bool(m["homing"]), baud=int(real(
                     m.get("baud") or 115200, 1200, 4000000)),
                 controller=str(m.get("controller") or "GRBL1")[:20])
 
@@ -146,9 +144,11 @@ def replace(lib, d):
 
 
 def add(lib, d):
-    """What is not here yet. Nothing here is changed. Counts"""
+    """What is not here yet. Nothing here is changed. Counts of machines,
+    cutters, buttons and places"""
     backup(lib)
-    count = [0, 0, 0]
+    count = [0, 0, 0, 0]
+    ids = {m["id"]: m["id"] for m in library.builtinMachines()}
     same = {(m["brand"], m["name"]): m["id"] for m in lib.own}
     for m in d["machines"]:
         key = m["brand"], m["name"]
@@ -156,8 +156,15 @@ def add(lib, d):
         if new is None:
             new = same[key] = lib.addMachine(m)["id"]
             count[0] += 1
-            if m["id"] in d["places"]:
-                lib.places.setdefault(new, d["places"][m["id"]])
+        ids[m["id"]] = new
+    for k, rows in d["places"].items():
+        if k in ids:
+            here = lib.places.get(ids[k], [])
+            names = {p[0] for p in here}
+            fresh = [p for p in rows if p[0] not in names]
+            if fresh:
+                lib.places[ids[k]] = here + fresh
+                count[3] += len(fresh)
     names = {c["name"] for c in lib.cutters}
     for c in d["cutters"]:
         if c["name"] not in names:

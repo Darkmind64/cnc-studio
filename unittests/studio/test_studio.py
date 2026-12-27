@@ -218,7 +218,8 @@ class Studio(unittest.TestCase):
         c = w.prepare.circuit
         c.openFolder(os.path.join(HERE, "board"))
         self.assertEqual(sorted(os.path.basename(f)
-                                for f in c.files.values()),
+                                for v in c.files.values() for f in
+                                (v if isinstance(v, list) else [v])),
                          ["demo-Edge_Cuts.gbr", "demo-F_Cu.gbr", "demo.drl"])
         c.make()
         self.assertEqual(self.failures, [])
@@ -1025,7 +1026,7 @@ class Studio(unittest.TestCase):
             wait(lambda: False, 0.02)
         self.failures.clear()
         # a warning of bCNC about its own limits
-        said = [s for s in said if s[0] != "Trochoid_Path"]
+        said = [s for s in said if s[0] not in ("Trochoid_Path", "V-Carve")]
         self.assertEqual((bad, said), ([], []))
 
     def test_b2_centre_and_typed_position(self):
@@ -1732,15 +1733,20 @@ class Studio(unittest.TestCase):
             lib.addMachine(dict(m, name="Autre"))
             lib.cutters = [library.cutter(mine[0]["name"], "mill", 9)]
             macros.write([dict(name="Bas", lines=["M5"])])
+            got["places"]["cubiko"] = [["Coin", -1.0, -2.0]]
+            got["machines"][0]["homing"] = None
             n = transfer.add(lib, copy.deepcopy(got))
-            self.assertEqual(n, [1, len(mine) - 1, 1])
+            self.assertEqual(n, [1, len(mine) - 1, 1, 2])
+            self.assertEqual(lib.places["cubiko"][0][0], "Coin")
+            self.assertIsNone(transfer.readMachine(dict(
+                m, homing=None))["homing"])
             self.assertEqual(lib.cutters[0]["diameter"], 9)
             new = next(x for x in lib.own if x["name"] == "À moi")
             self.assertEqual(lib.places[new["id"]][0][0], "Bride")
             self.assertEqual([b["name"] for b in macros.read()],
                              ["Bas", "Haut"])
             self.assertEqual(transfer.add(lib, copy.deepcopy(got)),
-                             [0, 0, 0])
+                             [0, 0, 0, 0])
             transfer.replace(lib, copy.deepcopy(got))
             self.assertEqual(lib.machine()["name"], "À moi")
             self.assertEqual(lib.suited(lib.cutters[0], "pom")["feed"], 111)
@@ -2115,6 +2121,391 @@ class Studio(unittest.TestCase):
         self.assertEqual(len(self.failures), 1)
         e.sendGCode("G54")
         self.assertTrue(wait(lambda: idle(w)))
+
+    # --- fixes of the audit of 0.18.0
+    def openText(self, text, name="audit.nc", encoding="utf-8"):
+        f = os.path.join(tempfile.mkdtemp(), name)
+        with open(f, "w", encoding=encoding) as out:
+            out.write(text)
+        self.w.openFile(f)
+        return f
+
+    def at(self, x, y, z):
+        """Homed, the work zero there in machine coordinates"""
+        e = self.e
+        self.connect()
+        self.assertTrue(wait(e.still))
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and e.still()))
+        e.sendGCode(f"G90G21G53G0X{x}Y{y}Z{z}")
+        self.assertTrue(wait(lambda: CNC.vars["mz"] == z and e.still()))
+        e.setZero("xyz")
+        self.assertTrue(wait(lambda: CNC.vars["wz"] == 0 and e.still()))
+
+    def testUnitsAfterInches(self):
+        e = self.e
+        self.at(-200, -150, -20)
+        done = []
+        e.sig.finished.connect(done.append)
+        # ends in inches, incremental, in another work zero
+        self.openText("G20G90\nM3S900\nG0Z0.1\nG1X0.1F100\nG55\nG91\nM5\n")
+        e.start()
+        self.assertTrue(wait(lambda: done and e.still(), 60))
+        self.assertTrue(wait(lambda: {"G21", "G90", "G54"}
+                             <= set(CNC.vars["G"]) and e.still()))
+        # and the next one, without a unit, is in mm
+        e.sendGCode("G20G91")
+        self.assertTrue(wait(lambda: "G20" in CNC.vars["G"] and e.still()))
+        self.openText("M3S900\nG1X3Y1F500\nM5\n")
+        self.assertAlmostEqual(e.path.allBounds()[1][0], 3)
+        done.clear()
+        e.start()
+        self.assertTrue(wait(lambda: done and e.still(), 60))
+        self.assertAlmostEqual(CNC.vars["wx"], 3, 2)
+        # stopped while in inches
+        self.openText("G20\nM3S900\nG1X3F20\nX0\nM5\n")
+        done.clear()
+        e.start()
+        self.assertTrue(wait(lambda: CNC.vars["wx"] > 5, 30))
+        self.w.stop()
+        self.assertTrue(wait(lambda: done and e.still(), 30))
+        self.assertTrue(wait(lambda: "G21" in CNC.vars["G"] and e.still()))
+        self.assertEqual(self.failures, [])
+
+    def testCableUnplugged(self):
+        w, e = self.w, self.e
+        self.at(-200, -150, -20)
+        self.openText("M3S900\nG1X60F300\nX0\nM5\n")
+        done, said = [], []
+        e.sig.finished.connect(done.append)
+        e.sig.log.connect(lambda k, t: said.append(t))
+        w.notice.hide()
+        w.message("")
+        sounds.last = None
+        e.start()
+        self.assertTrue(wait(lambda: CNC.vars["wx"] > 2, 30))
+
+        def broken(*_a):
+            raise OSError("unplugged")
+        port = e.serial
+        e.serial.readline = e.serial.write = broken
+        self.assertTrue(wait(lambda: done and sounds.last, 10))
+        self.assertEqual((done, sounds.last), ([False], "alarm"))
+        self.assertTrue(w.notice.isVisible())
+        self.assertIn(T("Liaison perdue", "Link lost"),
+                      w.notice.title.text())
+        self.assertFalse(e.connected())
+        self.assertNotIn("Travail terminé", w.tInfo.text())
+        self.assertNotIn("Run ended", w.tInfo.text())
+        del port.readline, port.write
+        port.close()
+        w.notice.hide()
+        # the machine may have gone on: not before a homing
+        self.connect()
+        self.assertEqual(e.lostPlace(), "home")
+        self.assertIn("block", self.levels().values())
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and e.still()))
+        self.assertEqual(e.lostPlace(), "")
+
+    def testPositionLost(self):
+        e = self.e
+        self.at(-200, -150, -20)
+        title = T("Position perdue : origine machine à refaire",
+                  "Position lost: homing needed")
+        self.assertNotIn(title, self.levels())
+        e.error("ALARM:2", None, True)  # its soft limits stop it gently
+        self.assertEqual(e.lostPlace(), "")
+        e.error("ALARM:1", None, True)
+        self.assertEqual(self.levels().get(title), "block")
+        # a machine without homing: the zeros again
+        old = CNC.vars["grbl_22"]
+        try:
+            CNC.vars["grbl_22"] = "0"
+            e.error("ALARM:3", None, True)
+            self.assertEqual(e.lostPlace(), "zero")
+            e.clearError()
+            self.assertTrue(wait(e.still))
+            e.setZero("xy")
+            self.assertEqual(e.lostPlace(), "zero")
+            self.assertTrue(wait(e.still))
+            e.setZero("z")
+            self.assertEqual(e.lostPlace(), "")
+        finally:
+            CNC.vars["grbl_22"] = old
+        self.assertTrue(wait(e.still))
+        self.failures.clear()
+
+    def testOtherWorkZeros(self):
+        e = self.e
+        self.at(-200, -150, -20)
+        e.sendGCode("G21G10L2P2X-20Y-150Z-20")
+        e.sendGCode("$#")
+        self.assertTrue(wait(lambda: e.still() and float(CNC.vars.get(
+            "G55", [0])[0]) == -20))
+        out = T("Le programme sort de la course",
+                "The program leaves the travel")
+        text = "G21G90\nM3S900\nG0Z2\n{}\nG1X50F300\nG53G0Z-1\nG54\nX0\nM5\n"
+        self.openText(text.format("G54"))
+        self.assertNotIn(out, self.levels())
+        self.openText(text.format("G55"))
+        self.assertEqual(self.levels().get(out), "block")
+        self.assertEqual(e.path.zeros(), [1, 2])
+        # not known: said, not taken as right
+        kept = CNC.vars.pop("G55")
+        self.assertEqual(self.levels().get(N(T(
+            "Zéro pièce inconnu : ", "Work zero not known: ")) + "G55"),
+            "warn")
+        CNC.vars["G55"] = kept
+        self.openText("G21G90\nM3S900\nG1X5F300\nG28\nG10L2P1X0\nM5\n")
+        found = " / ".join(self.levels())
+        self.assertIn(": G28", found.replace("\u00a0", " "))
+        self.assertIn(": G10", found.replace("\u00a0", " "))
+
+    def testCyclesAreCuts(self):
+        e = self.e
+        self.openText("G21G90\nG0Z2\nG81X5Y5Z-1R1\nG80\nM3S900\nG1X9F100\n")
+        self.assertFalse(e.path.spindleFirst)
+        self.assertFalse(e.path.feedFirst)
+
+    def testDamagedFiles(self):
+        from cncstudio import library, store
+        import configparser
+        d = tempfile.mkdtemp()
+        f = os.path.join(d, "settings.ini")
+        store.damaged.clear()
+        for raw in (b"\0" * 400, b"garbage", b"[a\nb", b"\xff\xfe\x01",
+                    b"[a]\nb=1\n[a]\n"):
+            with open(f, "wb") as out:
+                out.write(raw)
+            c = configparser.ConfigParser(interpolation=None)
+            store.readConfig(c, f)
+            self.assertFalse(os.path.exists(f), raw)
+            with open(f + ".bad", "rb") as kept:
+                self.assertEqual(kept.read(), raw)
+        self.assertEqual(store.damaged, ["settings.ini"] * 5)
+        with open(f, "w", encoding="utf-8") as out:
+            out.write("[Studio]\nname = é 100%\n")
+        store.readConfig(c, f)
+        self.assertEqual(c.get("Studio", "name"), "é 100%")
+        # libraries: what is readable is kept, the rest is set aside
+        lib = self.e.library
+        lib.save()
+        with open(lib.path, encoding="utf-8") as src:
+            whole = src.read()
+        try:
+            good = library.cutter("Bonne", "mill", 2)
+            for text, names in (
+                    ("[]", None), ("", None), ("\0\0", None), ("5", None),
+                    ('{"machines": 5, "cutters": {"a": 1}}', None),
+                    (__import__("json").dumps(dict(
+                        machines=[{"id": "x"}, 3], cutters=[good, {}, 4],
+                        places=[], machine=8)), ["Bonne"])):
+                store.damaged.clear()
+                with open(lib.path, "w", encoding="utf-8") as out:
+                    out.write(text)
+                new = library.Library(self.e)
+                self.assertEqual(store.damaged, ["library.json"], text)
+                self.assertEqual([c["name"] for c in new.cutters], names or [
+                    c["name"] for c in library.starters()])
+                self.assertEqual((new.own, new.places), ([], {}))
+                new.save()
+            for text in ("{}", "[1, null]", "\0", '[{"name": 5}]'):
+                with open(macros.path(), "w", encoding="utf-8") as out:
+                    out.write(text)
+                self.assertEqual(macros.read(), [])
+                with open(recent.listFile(), "w", encoding="utf-8") as out:
+                    out.write(text)
+                self.assertEqual(recent.read(), [])
+        finally:
+            store.damaged.clear()
+            store.write(lib.path, whole)
+            macros.write([])
+            recent.write([])
+            lib.apply()
+        said = []
+        self.w.tell, old = said.append, self.w.tell
+        store.damaged.append("settings.ini")
+        self.w.tellDamaged()
+        self.w.tell = old
+        self.assertIn("settings.ini", said[0])
+        self.assertEqual(store.damaged, [])
+
+    def testSettingsKeptAtOnce(self):
+        e = self.e
+        self.assertTrue(wait(lambda: not e.running))
+        Utils.setStr("Studio", "trial", "42")
+        e._keptAt = 0
+
+        def there():
+            try:
+                with open(Utils.iniUser, encoding="utf-8") as f:
+                    return "trial = 42" in f.read()
+            except FileNotFoundError:
+                return False
+        self.assertTrue(wait(there, 5))
+        Utils.config.remove_option("Studio", "trial")
+
+    def testOneWindow(self):
+        from cncstudio import instance
+        self.assertFalse(instance.handOver(SAMPLE))
+        one = instance.Instance()
+        got = []
+        one.asked.connect(got.append)
+        one.asked.connect(self.w.asked)
+        self.e.gcode.filename = ""
+        self.e.gcode.resetModified()
+        took = []
+        t = threading.Thread(target=lambda: took.append(
+            instance.handOver(SAMPLE)))
+        t.start()
+        self.assertTrue(wait(lambda: took and got))
+        self.assertEqual((took, got), ([True], [SAMPLE]))
+        self.assertEqual(self.e.gcode.filename, SAMPLE)
+        # another program behind that port, or a wrong secret: not taken
+        kept, one.token = one.token, "x"
+        self.assertFalse(instance.handOver(SAMPLE))
+        one.token = kept
+        one.close()
+        self.assertFalse(os.path.exists(instance.path()))
+        self.assertFalse(instance.handOver())
+
+    def testTextNotApplied(self):
+        w, e = self.w, self.e
+        e.gcode.init()
+        for name in "ab":
+            b = Block(name)
+            b.extend(["G1X1F100"])
+            e.gcode.blocks.append(b)
+        e.editor.blocks = [0]
+        e.refresh()
+        tab = w.prepare.program
+        tab.edit.setPlainText("G1X2F100")
+        self.assertTrue(tab.pending())
+        e.refresh()  # another change of the program does not lose it
+        self.assertEqual((tab.edit.toPlainText(), tab.pending()),
+                         ("G1X2F100", True))
+
+        def click(i):
+            def act(d):
+                d.buttons[i].click()
+            return act
+        self.modal(w.start, click(0))  # back: nothing starts
+        self.assertTrue(tab.pending())
+        # another block
+        for i, row, text in ((0, [0], "G1X2F100"), (2, [1], "G1X1F100")):
+            def leave():
+                tab.list.clearSelection()
+                tab.list.item(1).setSelected(True)
+                wait(lambda: False, .2)
+            self.modal(leave, click(i))
+            self.assertEqual((e.editor.blocks, tab.edit.toPlainText()),
+                             (row, text))
+        self.assertEqual(list(e.gcode.blocks[0]), ["G1X2F100"])
+        tab.edit.setPlainText("M5")
+        self.modal(lambda: self.assertTrue(tab.settle()), click(1))
+        self.assertFalse(tab.pending())
+        self.assertEqual(tab.edit.toPlainText(), "G1X1F100")
+        e.gcode.init()
+        e.refresh()
+        e.gcode.resetModified()
+
+    def testOldEncodings(self):
+        self.failures.clear()
+        for enc in ("cp1252", "utf-8", "utf-8-sig", "utf-16"):
+            self.openText("(pièce Á)\nG21G90\nG1X5F100\n", encoding=enc)
+            self.assertEqual(self.failures, [], enc)
+            self.assertIn("pièce Á", str(self.e.gcode.blocks[0][0]))
+            self.assertEqual(self.e.path.cutBounds()[1][0], 5)
+
+    def testDrillFilesOfKicad(self):
+        d = tempfile.mkdtemp()
+
+        def files(*names):
+            for n in os.listdir(d):
+                os.remove(os.path.join(d, n))
+            for n in names:
+                open(os.path.join(d, n), "w").close()
+            return [os.path.basename(f) for f in passes.drills(d)]
+        self.assertEqual(files(), [])
+        self.assertEqual(files("a.drl"), ["a.drl"])
+        self.assertEqual(files("a-NPTH.drl", "a-PTH.drl", "a.drl"),
+                         ["a-PTH.drl", "a-NPTH.drl"])
+        self.assertEqual(files("a.drl", "a-NPTH.drl", "b-NPTH.drl"),
+                         ["a.drl", "a-NPTH.drl"])
+        self.assertEqual(files("a-NPTH.drl"), ["a-NPTH.drl"])
+        self.assertEqual(files("a-PTH.drl", "b-PTH.drl", "b-NPTH.drl"),
+                         ["a-PTH.drl"])
+        self.assertEqual([os.path.basename(f) for f in passes.drills(
+            d, "b-NPTH.drl")], ["b-NPTH.drl", "b-PTH.drl"])
+        # the same size in both files: one pass
+        board = os.path.join(HERE, "board")
+        got = passes.findFiles(board)
+        extra = os.path.join(d, "demo-NPTH.drl")
+        with open(extra, "w") as f:
+            f.write("M48\nMETRIC\nT1C0.800\n%\nG90\nG05\nT1\n"
+                    "X3.0Y-3.0\nT0\nM30\n")
+        lib = self.e.library
+
+        def holes(*more):
+            out = passes.Builder(self.e).build(
+                {**got, passes.DRILL: [*got[passes.DRILL], *more]},
+                lib.cutters[0], .1, lib.cutters[1], 1.6, 0)
+            rows = [p for p in out if p.kind == passes.DRILL]
+            return len(rows), sum(
+                sum("x" in s and "y" in s for s in lines)
+                for p in rows for _n, on, lines in p.blocks if on)
+        n, before = holes()
+        self.assertEqual(holes(extra), (n, before + 1))
+        self.e.gcode.init()
+        self.e.refresh()
+        self.e.gcode.resetModified()
+
+    def testConsoleDuringProgram(self):
+        w, e = self.w, self.e
+        self.at(-200, -150, -20)
+        self.openText("M3S900\nG1X30F60\nM5\n")
+        e.start()
+        self.assertTrue(wait(lambda: CNC.vars["wx"] > 1, 30))
+        w.entry.setText("$$")
+        w.sendCommand()
+        self.assertEqual(w.entry.text(), "$$")
+        self.assertIn(T("Non envoyé", "Not sent"), w.tInfo.text())
+        self.assertTrue(wait(lambda: idle(w) and e.still(), 60))
+        w.sendCommand()
+        self.assertEqual(w.entry.text(), "")
+        self.assertTrue(wait(e.still))
+
+    def testProfileChangedAfterHoming(self):
+        e = self.e
+        self.at(-20, -20, -5)
+        old = e.library.machineId
+        keep = [getattr(CNC, "travel_" + a) for a in "xyz"]
+        try:
+            before = dict(e.spaces)
+            e.library.setMachine("cubiko")
+            self.assertNotEqual(e.spaces, before)
+            self.assertAlmostEqual(
+                e.spaces["x"][1] - e.spaces["x"][0], 145)
+        finally:
+            e.library.setMachine(old)
+            for a, v in zip("xyz", keep):
+                setattr(CNC, "travel_" + a, v)
+            e.library.apply()
+        self.assertTrue(e.homed)
+
+    def testLanguagesOffered(self):
+        s = Settings(self.w)
+        self.assertEqual([s.lang.itemData(i) for i in range(s.lang.count())],
+                         ["fr", "en"])
+        self.assertEqual(s.lang.currentData(), Utils.language[:2])
+        s.deleteLater()
+
+    def testNotesWithoutChecksums(self):
+        for mark in ("SHA-256", "### SHA-256", "## SHA-256"):
+            self.assertEqual(updater.notes([(
+                (0, 9), f"Du neuf\r\n\r\n{mark}\r\nabc", {})]),
+                "## 0.9\n\nDu neuf")
 
 
 if __name__ == "__main__":

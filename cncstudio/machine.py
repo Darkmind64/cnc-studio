@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
                                QVBoxLayout, QWidget)
 
 import Utils
-from CNC import CNC, WCS
+from CNC import CNC
 
 from . import art, library, messages, theme
 from .i18n import N, T
@@ -935,7 +935,3 @@ class Machining(Panel):
 def clock(s):
     return f"{s // 3600} h {s % 3600 // 60:02d}" if s >= 3600 else \
         f"{s // 60} min {s % 60:02d} s"
-
-
-def workspaces():
-    return WCS[:6]

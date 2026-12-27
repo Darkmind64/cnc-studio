@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Prepare: tools, program, printed circuit."""
-import os
-
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFormLayout,
                                QHBoxLayout, QLineEdit, QListWidget, QListWidgetItem,
@@ -180,8 +178,9 @@ class ToolForm(Panel):
             return w
         if t == "db":
             w = QComboBox()
-            w.addItem(T("Fraise actuelle", "Current tool"), "")
-            for key, text in self.engine.tools[n].items():
+            w.addItem(T("Aucune", "None") if n == "flat" else
+                      T("Fraise actuelle", "Current tool"), "")
+            for key, text in tool._db(n).items():
                 w.addItem(text, key)
             w.setCurrentIndex(max(0, w.findData(value)))
             w.currentIndexChanged.connect(lambda _i: put(w.currentData()))
@@ -463,6 +462,8 @@ class ProgramTab(QWidget):
         self.edit = QPlainTextEdit()
         self.edit.setFont(QFontDatabase.systemFont(
             QFontDatabase.SystemFont.FixedFont))
+        self.asking = False
+        self.shown = None  # block in the editor: its number and its lines
         self.edit.textChanged.connect(
             lambda: self.apply.setEnabled(not self.loading))
         self.apply = button(T("Appliquer les modifications",
@@ -491,8 +492,34 @@ class ProgramTab(QWidget):
         else:
             self.list.selectAll()
 
+    # --- changes typed and not applied: they are not machined
+    def pending(self):
+        return self.apply.isEnabled()
+
+    def settle(self):
+        """Asks what to do of them. False if the user goes back to them"""
+        if not self.pending():
+            return True
+        r = messages.choose(self.window(), T(
+            "Modifications non appliquées", "Changes not applied"), T(
+            "Vous avez modifié le G-code d'un bloc sans l'appliquer. Ces "
+            "modifications ne sont pas dans le programme.",
+            "You changed the G-code of a block without applying it. These "
+            "changes are not in the program."), [
+                ("back", T("Revenir", "Go back"), False),
+                ("drop", T("Abandonner", "Discard"), False),
+                ("apply", T("Appliquer", "Apply"), True)])
+        if r == "apply":
+            self.applyText()
+        elif r == "drop":
+            self.apply.setEnabled(False)
+            self.showText()
+        return r in ("apply", "drop")
+
     def fill(self):
         e = self.engine
+        typed = self.edit.toPlainText() if self.pending() else None
+        shown = self.shown
         self.loading = True
         self.list.clear()
         for i, b in enumerate(e.gcode.blocks):
@@ -518,11 +545,17 @@ class ProgramTab(QWidget):
             self.info.setText(T("Programme vide", "Empty program"))
         self.loading = False
         self.showText()
+        # the same block as before: what was typed is still there
+        if typed is not None and shown and self.shown \
+                and shown[1] == self.shown[1]:
+            self.edit.setPlainText(typed)
 
     def showText(self):
         self.loading = True
         rows = self.engine.editor.blocks
         one = len(rows) == 1
+        self.shown = (rows[0], list(self.engine.gcode.blocks[rows[0]])) \
+            if one else None
         self.edit.setReadOnly(not one)
         self.edit.setPlainText(
             "\n".join(self.engine.gcode.blocks[rows[0]]) if one else "")
@@ -535,12 +568,35 @@ class ProgramTab(QWidget):
     def selected(self):
         if self.loading:
             return
+        if self.pending():
+            # Later: a question within a click would leave the button down
+            QTimer.singleShot(0, self.leaveBlock)
+            return
         self.engine.editor.blocks = sorted(
             i.row() for i in self.list.selectedIndexes())
         self.showText()
         w = self.window()
         w.view.reload()
         w.prepare.tools.form.refresh()
+
+    def leaveBlock(self):
+        if not self.pending() or self.asking:
+            return
+        rows = sorted(i.row() for i in self.list.selectedIndexes())
+        if rows == [self.shown[0]]:
+            return
+        self.asking = True
+        try:
+            if not self.settle():
+                rows = [self.shown[0]]
+        finally:
+            self.asking = False
+        self.loading = True
+        for i in range(self.list.count()):
+            self.list.item(i).setSelected(i in rows)
+        self.loading = False
+        if rows != [self.shown[0]]:
+            self.selected()
 
     def toggled(self, item):
         if self.loading:
@@ -573,8 +629,8 @@ class ProgramTab(QWidget):
         self.engine.refresh()
 
     def applyText(self):
-        b = self.engine.editor.blocks[0]
-        g = self.engine.gcode
+        g, b = self.engine.gcode, self.shown[0]
+        self.apply.setEnabled(False)
         g.addUndo(g.setBlockLinesUndo(b, self.edit.toPlainText().split("\n")))
         self.engine.refresh()
 
@@ -594,7 +650,3 @@ class Prepare(QTabWidget):
         self.addTab(self.tools, T("Outils", "Tools"))
         self.addTab(self.program, T("Programme", "Program"))
         self.addTab(self.circuit, T("Circuit imprimé", "Printed circuit"))
-
-
-def projectName(engine):
-    return os.path.basename(engine.gcode.filename or "")

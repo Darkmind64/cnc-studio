@@ -30,8 +30,28 @@ def findFiles(folder, back=False):
         COPPER: find(rf"[-_.]{side}[._]Cu\.g\w+$",
                      r"\.gbl$" if back else r"\.gtl$"),
         OUTLINE: find(r"Edge[._]Cuts\.g\w+$", r"\.gm1$", r"\.gko$"),
-        DRILL: find(r"(?<!N)PTH\.drl$", r"\.drl$", r"\.xln$"),
+        DRILL: drills(folder),
     }
+
+
+HOLES = re.compile(r"^(.*?)(?:[-_. ]?(N?PTH))?\.(drl|xln)$", re.I)
+
+
+def drills(folder, first=""):
+    """The drill files of a board: KiCad may part the plated holes from the
+    others. first: the one chosen"""
+    rows = [(m[1].lower(), (m[2] or "").upper(), n)
+            for n in sorted(os.listdir(folder)) if (m := HOLES.match(n))]
+    # the most complete first
+    order = sorted(rows, key=lambda r: (r[2] != first, not r[2].lower(
+        ).endswith(".drl"), ("PTH", "", "NPTH").index(r[1])))
+    if not order:
+        return []
+    base, kind, name = order[0]
+    other = {"PTH": ("NPTH",), "": ("NPTH",), "NPTH": ("PTH", "")}[kind]
+    more = next((r[2] for k in other for r in rows
+                 if r[:2] == (base, k)), None)
+    return [os.path.join(folder, n) for n in (name, more) if n]
 
 
 def blocksOf(filename, diameter):
@@ -150,16 +170,18 @@ class Builder:
 
         # --- drilling: a pass for each diameter
         if files.get(DRILL):
-            slots = []
-            for b in blocksOf(files[DRILL], 0.8):
+            slots, holes = [], {}
+            for b in (b for f in files[DRILL] for b in blocksOf(f, 0.8)):
                 m = re.search(r" D([\d.]+)", b.name())
                 size = float(m[1]) if m else 0.8
                 if b.name().endswith("slots"):
                     slots.append((size, b))
-                    continue
+                else:
+                    holes.setdefault(size, []).append(b)
+            for size, blocks in holes.items():
                 c = lib.suited(lib.drillFor(size), BOARD)
                 lib.apply(c)
-                self.load([b])
+                self.load(blocks)
                 self.place()
                 self.run("Drill", mode="center", depth=-thickness - 0.2,
                          peck=c["stepz"], distance="", number="", dwell="",

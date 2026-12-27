@@ -96,6 +96,18 @@ def configFolder():
         base, "CNC Studio")
 
 
+def _saver(Utils):
+    """The settings of the engine written whole or not at all"""
+    import io
+
+    def save():
+        from . import store
+        out = io.StringIO()
+        Utils.config.write(out)
+        store.write(Utils.iniUser, out.getvalue())
+    return save
+
+
 def load():
     """Imports the engine, returns its Utils"""
     if "Utils" in sys.modules:
@@ -125,12 +137,19 @@ def load():
     Utils.delIcons = lambda: None
     from PySide6.QtCore import QLocale
     lang = "fr" if QLocale.system().name().startswith("fr") else "en"
-    Utils.config.read([Utils.iniSystem, Utils.iniUser], encoding="utf-8")
+    from . import store
+    Utils.config.read(Utils.iniSystem, encoding="utf-8")
+    store.readConfig(Utils.config, Utils.iniUser)
+    Utils.saveConfiguration = _saver(Utils)
     lang = Utils.getStr("Studio", "language") or lang
     Utils.addSection("Studio")
     Utils.addSection("bCNC")
     Utils.setStr("bCNC", "language", lang)
     Utils.loadConfiguration()
+    import importlib
+    for name in ("GCode", "Sender", "fileformats.gcode", "fileformats.svg",
+                 "excellon", "gerber", "dxf"):
+        importlib.import_module(name).open = store.openText
     if Utils.language.startswith("fr"):
         from . import fr
         fr.install()

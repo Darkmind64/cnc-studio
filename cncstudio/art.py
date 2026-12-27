@@ -397,6 +397,25 @@ def burn():
     return out
 
 
+def vcarve():
+    out = plate()
+    for x in (15, 40):  # a letter: two slopes meet at its middle
+        out += area(f"M{x} 10H{x + 6}L{x + 10} 28L{x + 14} 10H{x + 17}"
+                    f"L{x + 11} 38H{x + 7}z", DEEP)
+        out += area(f"M{x + 3} 10H{x + 6}L{x + 10} 28L{x + 9} 34z", DARK)
+    return out + path("M18 10L24 33L30.5 10", WAY, 1.1, "none", "3 3") \
+        + bit(30.5, 10)
+
+
+def voronoi():
+    out = plate()
+    for x, y, r in ((18, 14, 5), (19, 34, 5), (38, 24, 7), (56, 14, 4.5),
+                    (56, 35, 4.5)):
+        out += disc(x, y, r, DEEP)
+    return out + path("M5 24H24L31 12V4M24 24L31 36V44M47 4V44M47 24H67",
+                      WAY, 1.4) + bit(24, 24)
+
+
 def sketch():
     rnd, pts = random.Random(4), []
     for i in range(150):
@@ -548,6 +567,7 @@ def other():
 
 ART = {
  "Profile": profile, "Pocket": pocket, "Cut": cut, "Drill": drill,
+ "V-Carve": vcarve, "Voronoi": voronoi,
  "Tabs": tabs, "Offset": offset, "Island": island, "Flatten": flatten,
  "Helical": helical, "Trochoidal": trochoidal, "Rotary turn": turning,
  "SimpleLine": straight, "SimpleRectangle": rectangle, "SimpleArc": arc,

@@ -75,6 +75,7 @@ class Watcher:
         engine.sig.state.connect(self.look)
         engine.sig.running.connect(self.running)
         engine.sig.finished.connect(self.finished)
+        engine.sig.lost.connect(self.lost)
 
     def look(self):
         e = self.engine
@@ -109,6 +110,23 @@ class Watcher:
         elif self.waited and not waits and self.notice.isVisible():
             self.notice.hide()
         self.waited = waits
+
+    def lost(self, moving):
+        there = self.engine.connected()  # it is silent, not unplugged
+        if moving:
+            self.notice.tell("alarm", T("Liaison perdue", "Link lost"), T(
+                "La machine peut encore bouger : utilisez son arrêt "
+                "d'urgence ou coupez son alimentation. STOP ne l'atteint "
+                "plus.", "The machine may still move: use its emergency stop "
+                "or switch it off. STOP no longer reaches it."))
+        else:
+            self.notice.tell("wait", T("Liaison perdue", "Link lost"), T(
+                "La machine ne répond plus.", "The machine does not answer.")
+                if there else T("Vérifiez le câble USB et l'alimentation, "
+                                "puis reconnectez la machine.",
+                                "Check the USB cable and the power, then "
+                                "connect the machine again."))
+        self.before, self.waited = "", False
 
     def running(self, on):
         if on:

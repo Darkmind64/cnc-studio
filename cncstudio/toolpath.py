@@ -5,6 +5,8 @@ import numpy as np
 from CNC import CNC
 
 RAPID, CUT = 0, 1
+MOVES = (1, 2, 3, 73, 81, 82, 83, 85, 86, 89)  # they cut
+AXES = "XYZ"
 
 
 class Toolpath:
@@ -24,6 +26,9 @@ class Toolpath:
         self.spindleFirst = True   # spindle on before the first cut
         self.feedFirst = True      # feed set before the first cut
         self.sinkingRapids = 0     # G0 in X/Y below Z0
+        # Work zero (G54 is 1) the end of a segment refers to, by axis, and
+        # 0 for the one active when the program starts
+        self.frame = np.zeros((0, 3), np.uint8)
 
     def build(self, gcode):
         self.clear()
@@ -32,6 +37,7 @@ class Toolpath:
         cnc.initPath(0, 0, 0)
         cnc.resetAllMargins()
         seg, kind, owner, enabled = [], [], [], []
+        frames, frame, wcs = [], [0, 0, 0], 0
         spindle = feed = cutting = False
         for i, block in enumerate(gcode.blocks):
             block.resetPath()
@@ -45,6 +51,14 @@ class Toolpath:
                     cnc.motionStart(words)
                     xyz = cnc.motionPath()
                     cnc.motionEnd()
+                    if block.enable:
+                        wcs = zero(words) or wcs
+                        for k, a in enumerate(AXES):
+                            if any(w[0].upper() == a for w in words):
+                                if cnc.g53:
+                                    frame[k] = 0
+                                elif cnc.absolute:
+                                    frame[k] = wcs
                 except Exception as e:
                     self.errors.append((i, j, line, str(e)))
                     block.addPath(None)
@@ -78,7 +92,7 @@ class Toolpath:
                         block.startPath(cnc.x, cnc.y, cnc.z)
                         first = False
                 if block.enable:
-                    if cut and not cutting:
+                    if cnc.gcmd in MOVES and not cutting:
                         cutting = True
                         self.spindleFirst, self.feedFirst = spindle, feed
                     if cnc.gcmd == 0:
@@ -91,6 +105,7 @@ class Toolpath:
                     seg.append((*a, *b))
                     kind.append(RAPID if cnc.gcmd == 0 else CUT)
                     owner.append((i, j))
+                    frames.append(tuple(frame))
                     enabled.append(block.enable)
             block.endPath(cnc.x, cnc.y, cnc.z)
         if seg:
@@ -98,6 +113,7 @@ class Toolpath:
             self.kind = np.array(kind, np.uint8)
             self.owner = np.array(owner, np.int32)
             self.enabled = np.array(enabled, bool)
+            self.frame = np.array(frames, np.uint8)
         self.minutes = cnc.totalTime
 
     def _bounds(self, mask):
@@ -119,6 +135,37 @@ class Toolpath:
         p = np.concatenate((
             s[:, 3:], self.seg[self.enabled & (self.kind == CUT)][:, :3]))
         return p.min(0).astype(float), p.max(0).astype(float)
+
+
+    def reach(self, shifts):
+        """As allBounds, each move with its own work zero. shifts: number of
+        a zero: its distance to the active one"""
+        p = self.seg[self.enabled][:, 3:].astype(float)
+        if not len(p):
+            return None
+        table = np.zeros((7, 3))
+        for k, d in shifts.items():
+            table[k] = d
+        f = self.frame[self.enabled]
+        p += np.stack([table[f[:, a], a] for a in range(3)], 1)
+        return p.min(0), p.max(0)
+
+    def zeros(self):
+        """Numbers of the work zeros the program names"""
+        return sorted(set(self.frame[self.enabled].ravel().tolist()) - {0})
+
+
+def zero(words):
+    """1 to 6 for G54 to G59, or 0"""
+    for w in words:
+        if w[0] in "Gg":
+            try:
+                n = float(w[1:])
+            except ValueError:
+                continue
+            if n in (54, 55, 56, 57, 58, 59):
+                return int(n) - 53
+    return 0
 
 
 def reported(axis):

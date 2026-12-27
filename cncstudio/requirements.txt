@@ -1,10 +1,11 @@
 # CNC Studio: no Tk, no OpenCV (its license does not go with the GPL 2)
-PySide6-Essentials
-PyOpenGL
-numpy
-pyserial
-shapely
-Pillow
-shxparser
-svgelements
-segno
+# The versions tested and put in the installer
+PySide6-Essentials==6.12.1
+PyOpenGL==4.0.0
+numpy==2.5.5
+pyserial==3.5
+shapely==2.2.0
+Pillow==13.0.0
+shxparser==0.0.2
+svgelements==1.9.6
+segno==1.6.6

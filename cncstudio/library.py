@@ -5,14 +5,13 @@ The machines given here come from the makers' published figures. They only
 set CNC Studio: nothing is written to the machine, and what GRBL reports
 once connected goes first.
 """
-import json
 import math
 import os
 
 import Utils
 from CNC import CNC
 
-from . import toolpath
+from . import store, toolpath
 from .i18n import T
 
 # id, brand, name, X, Y, Z travel (mm), fastest feed (mm/min, None when the
@@ -120,36 +119,65 @@ def width(c, depth):
     return c["diameter"]
 
 
+def sound(data):
+    """What can be used of a file changed by hand or damaged"""
+    from . import materials
+
+    def good(rows, texts, numbers):
+        return [r for r in rows if isinstance(r, dict)
+                and all(isinstance(r.get(k), str) for k in texts)
+                and all(isinstance(r.get(k), (int, float))
+                        and math.isfinite(r[k]) for k in numbers)] \
+            if isinstance(rows, list) else []
+
+    def rows(v):
+        return [p for p in v if isinstance(p, list) and len(p) == 3
+                and isinstance(p[0], str) and all(isinstance(
+                    n, (int, float)) for n in p[1:])] \
+            if isinstance(v, list) else []
+    out = dict(
+        machines=[{"feed": None, "rpm": None, "homing": None, "note": "",
+                   "source": "", "baud": 115200, "controller": "GRBL1", **m}
+                  for m in good(data.get("machines"),
+                                ("id", "brand", "name"), "xyz")],
+        cutters=[c for c in good(
+            data.get("cutters"), ("name", "kind"),
+            ("diameter", "angle", "flutes", "feed", "feedz", "stepz", "rpm"))
+            if c["kind"] in kinds() and isinstance(c.get("by", {}), dict)])
+    places = data.get("places")
+    out["places"] = {k: rows(v) for k, v in places.items()} \
+        if isinstance(places, dict) else {}
+    for k in "machine", "cutter", "material":
+        out[k] = data[k] if isinstance(data.get(k), str) else ""
+    if out["material"] not in materials.ROWS:
+        out["material"] = ""
+    return out
+
+
 class Library:
     def __init__(self, engine):
         self.engine = engine
         self.path = os.path.join(Utils.configDir, "library.json")
-        data = {}
-        try:
-            with open(self.path, encoding="utf-8") as f:
-                data = json.load(f)
-        except FileNotFoundError:
-            pass
-        except (OSError, ValueError):
-            Utils.addException()
-            # never overwrite a file that could not be read
-            os.replace(self.path, self.path + ".bad")
-        self.own = data.get("machines", [])
-        self.cutters = data.get("cutters") or starters()
-        self.machineId = data.get("machine", "")
-        self.cutterName = data.get("cutter", self.cutters[0]["name"])
-        self.places = data.get("places", {})  # machine: [name, x, y]
-        self.material = data.get("material", "")
+        read = store.readJson(self.path, dict)
+        data = sound(read)
+        rows = [(data[k], read.get(k) or []) for k in ("machines", "cutters")]
+        if any(not isinstance(b, list) or len(a) != len(b) for a, b in rows):
+            store.aside(self.path)  # what can't be used is not lost
+        self.own = data["machines"]
+        self.cutters = data["cutters"] or starters()
+        self.machineId = data["machine"]
+        self.cutterName = data["cutter"] or self.cutters[0]["name"]
+        self.places = data["places"]  # machine: [name, x, y]
+        self.material = data["material"]
         self.apply()
+        if store.damaged:
+            self.save()
 
     def save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(dict(machines=self.own, cutters=self.cutters,
-                           machine=self.machineId, cutter=self.cutterName,
-                           places=self.places, material=self.material),
-                      f, ensure_ascii=False, indent=1)
-        os.replace(tmp, self.path)
+        store.writeJson(self.path, dict(
+            machines=self.own, cutters=self.cutters, machine=self.machineId,
+            cutter=self.cutterName, places=self.places,
+            material=self.material))
 
     # --- machines
     def machines(self):
@@ -262,6 +290,7 @@ class Library:
         if m:
             for a in "xyz":
                 setattr(CNC, "travel_" + a, float(m[a]))
+        self.engine.respace()
         CNC.vars.update(diameter=c["diameter"], cutfeed=c["feed"],
                         cutfeedz=c["feedz"], stepz=c["stepz"])
         self.fillEndMills(c)
@@ -286,6 +315,9 @@ class Library:
             for k, v in (("number", i + 1), ("name", c["name"]),
                          ("diameter", c["diameter"]), ("angle", c["angle"]),
                          ("flutes", c["flutes"]), ("stepover", 40.0),
+                         ("shape", {VBIT: "V-cutting", BALL: "Ball End"}.get(
+                             c["kind"], "Square End")),
+                         ("axis", max(3.175, c["diameter"])),
                          ("length", max(20.0, 8 * c["diameter"]))):
                 em.values[f"{k}.{i}"] = v
         em.n = len(rows)

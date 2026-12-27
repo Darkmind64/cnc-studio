@@ -120,13 +120,16 @@ class CircuitTab(Panel):
         f = touch.openFile(
             self, "", Utils.getStr("Studio", "pcbdir"), self.FILTERS[key])
         if f:
-            self.files[key] = f
+            self.files[key] = passes.drills(*os.path.split(f)) \
+                if key == passes.DRILL else f
             self.showFiles()
 
     def showFiles(self):
         for key, w in self.rows.items():
             f = self.files.get(key)
-            w.setText(os.path.basename(f) if f else T("aucun", "none"))
+            names = [os.path.basename(x) for x in
+                     (f if isinstance(f, list) else [f]) if x]
+            w.setText("\n".join(names) or T("aucun", "none"))
         self.build.setEnabled(bool(self.files.get(passes.COPPER))
                               and not self.engine.running)
 

@@ -40,8 +40,21 @@ def main(argv=None):
     app.setWindowIcon(QIcon(os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "cncstudio.ico")))
     Utils = load()
+    here = None
+    if "--selftest" not in argv:
+        from .instance import Instance, handOver
+        file = argv[1] if len(argv) > 1 and os.path.isfile(argv[1]) else ""
+        if handOver(file):
+            return
+        try:
+            here = Instance()
+        except OSError:
+            Utils.addException()  # the program works without it
     from .window import Window
     w = Window(app)
+    if here:
+        here.asked.connect(w.asked)
+        app.aboutToQuit.connect(here.close)
     w.show()
     size = app.primaryScreen().size()
     small = size.width() <= 1024 or size.height() <= 768
@@ -53,6 +66,9 @@ def main(argv=None):
     if "--selftest" in argv:
         from .selftest import run
         sys.exit(run(app, w, argv[argv.index("--selftest") + 1:]))
+    from . import store
+    if store.damaged:
+        QTimer.singleShot(200, w.tellDamaged)
     w.updater.start()
     if "--update-failed" in argv:
         from .i18n import T

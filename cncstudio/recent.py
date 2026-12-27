@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """The last programs opened, with their drawing"""
 import hashlib
-import json
 import os
 import time
 
@@ -12,7 +11,7 @@ from PySide6.QtWidgets import QGridLayout, QToolButton, QVBoxLayout
 
 import Utils
 
-from . import theme
+from . import store, theme
 from .i18n import N, T
 from .toolpath import CUT
 from .widgets import Dialog, button, label, row
@@ -32,19 +31,14 @@ def listFile():
 
 
 def read():
-    try:
-        with open(listFile(), encoding="utf-8") as f:
-            rows = json.load(f)
-        return [r for r in rows if isinstance(r, dict) and r.get("file")]
-    except (OSError, ValueError):
-        return []
+    return [r for r in store.readJson(listFile(), list)
+            if isinstance(r, dict) and all(
+                isinstance(r.get(k), str) and r[k]
+                for k in ("file", "size", "time"))]
 
 
 def write(rows):
-    tmp = listFile() + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(rows, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, listFile())
+    store.writeJson(listFile(), rows)
 
 
 def picture(path):

@@ -16,7 +16,7 @@ import Utils
 from CNC import CNC
 
 from . import (APP, __version__, autostart, awake, lamp, messages, phone,
-               preflight, recent, sounds, theme, touch, transfer)
+               preflight, recent, sounds, store, theme, touch, transfer)
 from .check import Check
 from .dialogs import Machines, describe, fullName
 from .engine import SIMULATED, Engine, display, fileFilter, ports
@@ -222,10 +222,11 @@ class Settings(Dialog):
         self.theme.addItem(T("Clair", "Light"), "light")
         self.theme.setCurrentIndex(0 if window.dark else 1)
         self.lang = QComboBox()
-        for code, name in Utils.LANGUAGES.items():
-            if code:
-                self.lang.addItem(name, code)
-        self.lang.setCurrentIndex(max(0, self.lang.findData(Utils.language)))
+        # the engine knows others, the texts of CNC Studio do not
+        for code, name in (("fr", "Français"), ("en", "English")):
+            self.lang.addItem(name, code)
+        self.lang.setCurrentIndex(max(0, self.lang.findData(
+            "fr" if Utils.language.startswith("fr") else "en")))
         form.addRow(T("Thème", "Theme"), self.theme)
         self.ui = QComboBox()
         self.ui.addItem(T("Souris et clavier", "Mouse and keyboard"), False)
@@ -356,7 +357,7 @@ class Settings(Dialog):
 
     def save(self):
         self.window_.setDark(self.theme.currentData() == "dark")
-        if self.lang.currentData() != Utils.language:
+        if self.lang.currentData() != Utils.language[:2]:
             Utils.setStr("Studio", "language", self.lang.currentData())
         self.accept()
         Utils.setBool("Studio", "touchfull", self.full.isChecked())
@@ -424,10 +425,12 @@ class Settings(Dialog):
                 ("add", T("Compléter", "Complete"), True)])
         try:
             if how == "add":
-                a, b, c = transfer.add(w.engine.library, d)
+                a, b, c, p = transfer.add(w.engine.library, d)
                 self.told.setText(T(
-                    f"Ajouté : {a} machine(s), {b} fraise(s), {c} bouton(s)",
-                    f"Added: {a} machine(s), {b} cutter(s), {c} button(s)"))
+                    f"Ajouté : {a} machine(s), {b} fraise(s), {c} bouton(s), "
+                    f"{p} position(s)",
+                    f"Added: {a} machine(s), {b} cutter(s), {c} button(s), "
+                    f"{p} place(s)"))
             elif how == "replace":
                 transfer.replace(w.engine.library, d)
                 self.told.setText(T("Réglages remplacés",
@@ -982,6 +985,8 @@ class Window(QMainWindow):
 
     def saved(self):
         """False if the user wants to keep working on unsaved changes"""
+        if not self.prepare.program.settle():
+            return False
         if not self.engine.gcode.isModified() or not self.engine.gcode.blocks:
             return True
         r = messages.choose(
@@ -1023,6 +1028,8 @@ class Window(QMainWindow):
             self.failed(T("Ouverture impossible", "Could not open"), str(e))
 
     def save(self):
+        if not self.prepare.program.settle():
+            return False
         name = self.engine.gcode.filename
         if not name:
             name = touch.saveFile(
@@ -1072,6 +1079,8 @@ class Window(QMainWindow):
                 "Gardez ou annulez d'abord l'aperçu de l'outil.",
                 "Keep or discard the preview of the tool first."))
             return
+        if not self.prepare.program.settle():
+            return
         if Checks(preflight.run(e), self).exec():
             self.setMode(2)
             e.start()
@@ -1079,6 +1088,8 @@ class Window(QMainWindow):
     def verify(self):
         """The program read by the machine, without a move"""
         e = self.engine
+        if not self.prepare.program.settle():
+            return
         line = Check.writes(e)
         if line:
             self.failed(T("Vérification impossible", "Can't check"), T(
@@ -1092,8 +1103,8 @@ class Window(QMainWindow):
     def startAt(self, block, line):
         """An interrupted program, from one of its lines"""
         e = self.engine
-        if e.running or not Checks(preflight.run(e, (block, line)),
-                                   self).exec():
+        if e.running or not self.prepare.program.settle() \
+                or not Checks(preflight.run(e, (block, line)), self).exec():
             return
         try:
             e.startAt(block, line)
@@ -1134,6 +1145,11 @@ class Window(QMainWindow):
     def sendCommand(self):
         text = self.entry.text().strip()
         if text and self.engine.connected():
+            if (self.engine.running and not self.engine._toolChange
+                    or self.engine.check):
+                self.message(T("Non envoyé : un programme est en cours",
+                               "Not sent: a program is running"))
+                return
             if text.upper() == "$H":
                 self.engine.home()
             else:
@@ -1269,7 +1285,9 @@ class Window(QMainWindow):
                "ok": c["soft"]}.get(kind, c["text"])
         self.text.appendHtml(f"<span style='color:{col}'>"
                              f"{html.escape(line)}</span>")
-        if kind == "end" and not line[:1].isdigit() and line:
+        # the engine says "ended" also for a program that was stopped
+        if kind == "end" and not line[:1].isdigit() and line \
+                and self.engine.complete_():
             self.message(line)
 
     def message(self, text):
@@ -1282,6 +1300,40 @@ class Window(QMainWindow):
         messages.tell(self, title, text)
 
     # --- window ------------------------------------------------------------
+    def asked(self, file):
+        """CNC Studio was started again, maybe with a file"""
+        if self.isMinimized():
+            self.setWindowState(self.windowState()
+                                & ~Qt.WindowState.WindowMinimized)
+        self.raise_()
+        self.activateWindow()
+        if not os.path.isfile(file):
+            return
+        if self.engine.running or self.engine.check:
+            self.message(T(f"Non ouvert, un programme est en cours : "
+                           f"{display(file)}", "Not opened, a program is "
+                           f"running: {display(file)}"))
+        elif QApplication.activeModalWidget():
+            self.message(T(f"Non ouvert, fermez d'abord la fenêtre en "
+                           f"attente : {display(file)}", "Not opened, close "
+                           f"the open window first: {display(file)}"))
+        elif self.saved():
+            self.openFile(file)
+
+    def tellDamaged(self):
+        names = ", ".join(store.damaged)
+        store.damaged.clear()
+        self.tell(T(
+            f"Fichier de réglages abîmé : {names}\n\nUne coupure de courant "
+            "en est souvent la cause. CNC Studio repart avec ce qui était "
+            "lisible et les valeurs de départ pour le reste. Vérifiez la "
+            "machine et les fraises choisies avant d'usiner. L'ancien "
+            "fichier est gardé à côté, avec la fin « .bad ».",
+            f"Damaged settings file: {names}\n\nOften a power cut. CNC "
+            "Studio starts with what could be read and the first values for "
+            "the rest. Check the machine and the cutters chosen before "
+            "machining. The old file is kept beside, ending in “.bad”."))
+
     def dragEnterEvent(self, ev):
         if ev.mimeData().hasUrls() and not self.engine.running:
             ev.acceptProposedAction()

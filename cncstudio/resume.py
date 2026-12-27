@@ -197,10 +197,14 @@ class Memory:
         self.data, self.saved = None, 0.0
         try:
             with open(self.path, encoding="utf-8") as f:
-                self.data = json.load(f)
-                self.data["at"], self.data["position"]
-        except (OSError, ValueError, KeyError, TypeError):
-            self.data = None
+                d = json.load(f)
+            block, line = map(int, d["at"])
+            x, y, z = map(float, d["position"])
+            self.data = dict(file=str(d["file"]), key=str(d["key"]),
+                             at=[block, line], position=[x, y, z],
+                             done=float(d["done"]), when=int(d["when"]))
+        except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            pass
 
     def begin(self):
         self.key = signature(self.engine.gcode)

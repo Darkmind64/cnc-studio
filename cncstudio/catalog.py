@@ -24,6 +24,8 @@ TOOLS = {
  "Helical": ("mill", 0, "Descente hélicoïdale", "Helical descent", "Descend en spirale pour ouvrir un trou.", "Spirals down to open a hole."),
  "Trochoidal": ("mill", 1, "Usinage trochoïdal", "Trochoidal milling", "Avance en petites boucles pour ménager la fraise.", "Small loops that spare the tool."),
  "Adaptive": ("mill", 1, "Poche adaptative", "Adaptive pocket", "Vide une poche avec un effort constant.", "Clears a pocket with a constant load."),
+ "V-Carve": ("mill", 1, "Gravure en V", "V-carving", "Creuse des formes ou des lettres avec une pointe, plus profond là où elles sont larges. Aussi pour l'incrustation.", "Carves shapes or letters with a V-bit, deeper where they are wide. Also for inlays."),
+ "Voronoi": ("mill", 1, "Séparer des formes voisines", "Part neighbouring shapes", "Un seul passage à mi-distance entre les formes, comme pour isoler des pistes.", "A single cut halfway between the shapes, as to isolate tracks."),
  "Rotary turn": ("mill", 0, "Tournage sur 4e axe", "Turning on the 4th axis", "Réduit le diamètre d'un brut rond.", "Reduces the diameter of round stock."),
  "SimpleLine": ("shape", 0, "Ligne", "Line", "Un segment entre deux points.", "A segment between two points."),
  "SimpleRectangle": ("shape", 0, "Rectangle", "Rectangle", "Un rectangle, coins arrondis en option.", "A rectangle, with optional round corners."),

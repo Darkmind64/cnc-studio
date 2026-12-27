@@ -80,7 +80,7 @@ def notes(found):
     """What changed since this version, without the checksums"""
     return "\n\n".join(
         "## " + ".".join(map(str, v)) + "\n\n"
-        + body.replace("\r", "").split("\nSHA-256")[0].strip()
+        + re.split(r"\n#* *SHA-256", body.replace("\r", ""))[0].strip()
         for v, body, _a in found)
 
 

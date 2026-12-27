@@ -49,8 +49,25 @@ def run(engine, at=None):
     else:
         add(OK, T("Machine connectée et prête", "Machine connected, ready"))
 
+    lost = engine.lostPlace()
+    if lost == "home":
+        add(BLOCK, T("Position perdue : origine machine à refaire",
+                     "Position lost: homing needed"),
+            T("La machine s'est arrêtée brutalement, elle ne sait plus "
+              "exactement où elle est. Faites « Origine machine » : vos "
+              "zéros seront de nouveau justes.",
+              "The machine stopped abruptly and no longer knows exactly "
+              "where it is. Use “Home”: your zeros are then right again."))
+    elif lost:
+        add(BLOCK, T("Position perdue : zéro pièce à refaire",
+                     "Position lost: work zero to be set again"),
+            T("La machine s'est arrêtée brutalement et n'a pas de prise "
+              "d'origine. Refaites le zéro de X, Y et Z.",
+              "The machine stopped abruptly and has no homing. Set the zero "
+              "of X, Y and Z again."))
     if at:
-        if engine.connected() and number("22") and not engine.homed:
+        if engine.connected() and number("22") and not engine.homed \
+                and not lost:
             add(BLOCK, T("Origine machine à refaire", "Homing needed"),
                 T("Après une coupure ou une alarme, la machine ne sait plus "
                   "où elle est.", "After a power cut or an alarm the machine "
@@ -87,6 +104,31 @@ def run(engine, at=None):
               "be cut with the same tool."))
 
     # --- travel
+    unknown = []
+    if engine.connected():
+        box, unknown = engine.reach()
+    if unknown:
+        add(WARN, T("Zéro pièce inconnu : ", "Work zero not known: ")
+            + " ".join(unknown), T(
+                "La machine n'a pas donné leur position : la course n'est "
+                "pas contrôlée pour ces parties du programme.",
+                "The machine did not give their position: the travel is not "
+                "checked for these parts of the program."))
+    fixed = sorted(p.words & {"G28", "G30"})
+    if fixed:
+        add(WARN, T("Le programme va à une position enregistrée : ",
+                    "The program goes to a stored position: ")
+            + " ".join(fixed), T(
+                "Elle est dans la mémoire de la machine et n'est pas "
+                "contrôlée. Vérifiez que le trajet est libre.",
+                "It is in the memory of the machine and is not checked. Make "
+                "sure the way is clear."))
+    moved = sorted(p.words & {"G10", "G92"})
+    if moved:
+        add(WARN, T("Le programme déplace le zéro pièce : ",
+                    "The program moves the work zero: ") + " ".join(moved),
+            T("La course ne peut pas être contrôlée après cette commande.",
+              "The travel can't be checked after this command."))
     size = box[1] - box[0]
     big = [a.upper() for k, a in enumerate("xyz") if size[k] > travel(a) + TOL]
     if big:

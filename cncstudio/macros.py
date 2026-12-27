@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Buttons of the user: a name and lines of G-code"""
-import json
 import os
 import re
 
@@ -10,7 +9,7 @@ from PySide6.QtWidgets import (QFormLayout, QGridLayout, QLineEdit,
 import Interpreter
 import Utils
 
-from . import messages
+from . import messages, store
 from .i18n import T
 from .widgets import Dialog, Panel, button, clear, expand, label, row
 
@@ -20,18 +19,14 @@ def path():
 
 
 def read():
-    try:
-        with open(path(), encoding="utf-8") as f:
-            return [r for r in json.load(f) if r.get("name")
-                    and isinstance(r.get("lines"), list)]
-    except (OSError, ValueError, AttributeError, TypeError):
-        return []
+    return [r for r in store.readJson(path(), list) if isinstance(r, dict)
+            and isinstance(r.get("name"), str) and r["name"]
+            and isinstance(r.get("lines"), list)
+            and all(isinstance(s, str) for s in r["lines"])]
 
 
 def write(rows):
-    with open(path() + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(rows, f, ensure_ascii=False, indent=1)
-    os.replace(path() + ".tmp", path())
+    store.writeJson(path(), rows)
 
 
 def risk(lines):
