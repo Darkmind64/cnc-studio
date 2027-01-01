@@ -43,9 +43,12 @@ def roofOf(c):
     if m not in cutters.UNDERCUT:
         return None
     n, high = cutters.neck(c) / 2, cutters.length(c)
+    if m == "lollipop":
+        return lambda d: np.where(d <= n, np.inf, r + np.sqrt(
+            np.maximum(r * r - d * d, 0)))
     return lambda d: np.where(
-        d <= n, np.inf, high if m == "tslot"
-        else high * np.clip((r - d) / max(r - n, 1e-6), 0, 1))
+        d <= n, np.inf, high * np.clip(
+            (r - d) / max(r - n, 1e-6), 0, 1) if m == "dovetail" else high)
 
 
 def merge(seg, kind, step):

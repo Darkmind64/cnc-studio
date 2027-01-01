@@ -83,9 +83,9 @@ def suggest(c, key, machine=None):
         teeth = min(int(c["flutes"]), 2)  # more: the chips do not get out
         feed = rpm * teeth * chip * size
         step = part * min(d, 6.0) * (.6 if kind == library.BALL else 1)
-        if model == "surface":
+        if model in ("surface", "bowl"):
             step *= .25
-        elif model in ("tslot", "dovetail", "round"):
+        elif model in cutters.UNDERCUT or model in cutters.EDGES:
             feed *= .5
             if model in cutters.UNDERCUT:  # at its final depth at once
                 step = max(step, cutters.length(c))

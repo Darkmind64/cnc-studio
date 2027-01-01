@@ -1495,7 +1495,12 @@ class Studio(unittest.TestCase):
         """Names of their own, a sound profile, a file that keeps all"""
         from cncstudio import cutters, library, materials, transfer
         rows = cutters.catalogue(self.w.engine.library.machine("cubiko"))
-        self.assertGreater(len(rows), 200)
+        self.assertGreater(len(rows), 500)
+        # enough to choose from with the collet of a small machine
+        small = [c for c in rows if c["shank"] == 3.175]
+        for m in "vbit", "pyramid", "vflute", "vspiral":
+            self.assertGreaterEqual(len({
+                c["angle"] for c in small if cutters.model(c) == m}), 6)
         self.assertEqual(len({c["name"] for c in rows}), len(rows))
         shown = [m for f in cutters.FAMILIES for m in f[2]]
         self.assertEqual(sorted(shown), sorted(cutters.MODELS))
@@ -1555,6 +1560,15 @@ class Studio(unittest.TestCase):
         tail = dict(length=6.0, angle=14.0)
         self.assertEqual(cut("dovetail", 4.8, 10, **tail), 0)
         self.assertAlmostEqual(cut("dovetail", 4.1, 10, **tail), -3, 1)
+        ball = dict(neck=4.0)
+        self.assertEqual(cut("lollipop", 3, 10, z=-9.9, **ball), 0)
+        self.assertAlmostEqual(cut("lollipop", 1, 10, z=-9.9, **ball), -9.8,
+                               delta=.2)
+        self.assertEqual(cut("keyhole", 4, 10, z=-5, **t), 0)
+        self.assertAlmostEqual(cut("cove", 2, 4, corner=3.0), -3, 1)
+        c = library.cutter("", "mill", 4.0, model="cove", corner=3.0)
+        self.assertAlmostEqual(float(solid.shapeOf(c)[1](4.0)),
+                               3 - math.sqrt(9 - 4), 2)
         # the special ones are never chosen without asking
         lib = self.w.engine.library
         keep = list(lib.cutters)
@@ -1580,8 +1594,10 @@ class Studio(unittest.TestCase):
                 return [r for i, r in enumerate(c.rows)
                         if not c.list.item(i).isHidden()]
             self.assertEqual({r["shank"] for r in seen()}, {3.175})
-            c.shank.setCurrentIndex(0)
+            self.assertIn(str(len(c.rows) - len(seen())), c.shown.text())
+            c.all.click()
             self.assertEqual(len(seen()), len(c.rows))
+            self.assertFalse(c.all.isEnabled())
             c.model.setCurrentIndex(c.model.findData("ball"))
             self.assertEqual({r["kind"] for r in seen()}, {"ball"})
             c.find.setText("2")

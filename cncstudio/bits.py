@@ -18,13 +18,16 @@ COATED = {"mill": "gold", "down": "gold", "compress": "gold", "ball": "gold",
           "tapered": "blue", "bull": "blue", "rough": "blue",
           "drill": "steel", "spot": "gold", "centre": "steel",
           "brad": "steel", "sink": "gold", "single": "steel",
-          "chamfer": "blue"}
+          "chamfer": "blue", "vspiral": "blue",
+          "fishtail": "blue", "lollipop": "gold", "disc": "steel"}
 # degrees of the helix, width of a hollow (radians)
 TWIST = {"mill": (30, 1.15), "single": (24, 2.5), "down": (-30, 1.15),
          "compress": (30, 1.15), "rough": (30, .9), "bull": (35, .8),
          "ball": (30, 1.15), "tapered": (22, 1.15), "drill": (27, 1.35),
          "pcb": (32, 1.35), "brad": (27, 1.35), "spot": (22, 1.25),
-         "centre": (12, 1.2), "tslot": (14, .8)}
+         "centre": (12, 1.2), "tslot": (14, .8), "disc": (14, .8),
+         "keyhole": (10, 1.2), "lollipop": (20, 1.1), "fishtail": (28, 1.15),
+         "vspiral": (24, 1.2)}
 RING = 3.7  # radius of the ring of a circuit board drill
 PINCH = math.tan(math.radians(30))
 
@@ -51,6 +54,12 @@ def outline(c, long):
     if m in cutters.UNDERCUT:
         n = cutters.neck(c) / 2
         out += [(long, n)] if m == "dovetail" else [(long, top), (long, n)]
+        if m == "lollipop":  # the top of the ball too
+            r, high = top, cutters.length(c)
+            stop = math.acos(max(-1.0, min(1.0, (high - r) / r)))
+            out = out[:25] + [(r + r * math.sin(a), r * math.cos(a)) for a in (
+                (math.pi / 2 - stop) * i / 12 for i in range(1, 13))]
+            long = high
         return out, long, n
     out.append((long, top))
     return out, long, top
@@ -179,7 +188,7 @@ def draw(c, w, h, sizes=False):
         out.append(area(s.both([(a, RING), (a + 3.6, RING)]), ring, ink))
         out.append(strip(s, lambda _x: RING, a, a + 3.6, -.62, -.28,
                          "#ffffff", 'fill-opacity="0.45"'))
-    notch = [(.55 * R, 0)] if m == "corn" else []
+    notch = [(.55 * R, 0)] if m in ("corn", "fishtail") else []
     shape = pts
     if m == "rough":  # a wavy edge that breaks the chips
         wave = max(.45 * R, 3.2 / k)
@@ -223,8 +232,8 @@ def draw(c, w, h, sizes=False):
                     out.append(path(line(seg), dark, max(
                         .6, min(1.5, step * k * .22))))
                 i += step
-    elif m == "straight" or m in ("vflute", "chamfer", "round", "dovetail",
-                                  "sink"):
+    elif m == "straight" or m in ("vflute", "chamfer", "dovetail", "sink",
+                                  "core", "bowl") or m in cutters.EDGES:
         out.append(strip(s, at, 0, long, .02, .78, dark,
                          'fill-opacity="0.85"'))
         out.append(strip(s, at, 0, long, .78, 1, edge))
@@ -249,6 +258,16 @@ def draw(c, w, h, sizes=False):
             out.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{q:.1f}" '
                        f'fill="#56626e" {ink}/>')
         out.append(strip(s, at, 0, cut, -1.02, -.9, "#e3ab45", ink))
+    elif m == "vinsert":
+        # one replaceable plate, held by a screw, in an open pocket
+        out.append(strip(s, at, 0, long, -.1, 1, dark))
+        out.append(strip(s, at, 0, .86 * long, .12, 1.03, "#e3ab45", ink))
+        out.append(strip(s, at, 0, .86 * long, .9, 1.03, "#ffe9ad"))
+        px, py = s.at(.62 * long, .55 * at(.62 * long))
+        q = .16 * R * k
+        if q > 1:
+            out.append(f'<circle cx="{px:.1f}" cy="{py:.1f}" r="{q:.1f}" '
+                       f'fill="#56626e" {ink}/>')
     elif m == "vbit":
         # half of it is ground away: a flat, rounded where it ends
         tip = pts[-2][0] if len(pts) > 1 else 0
@@ -304,7 +323,7 @@ def figures(c, m, s, pts, long, back, S, w, h, end, tall):
         more.append(f"{c['angle']:g}°")
     if cutters.needs(c, "corner"):
         more.append(f"R {cutters.corner(c):g}")
-    if m in ("ball", "tapered"):
+    if m in ("ball", "tapered", "core", "lollipop"):
         more = [f"R {d / 2:.3g}"]
     if more:
         out.append(write(x, y + max(r, 1) + size + 1, more[0]))

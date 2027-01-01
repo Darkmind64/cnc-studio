@@ -531,6 +531,8 @@ class Catalogue(Dialog):
                   "  (already in your library)") if there else ""))
             self.list.addItem(item)
         lay.addWidget(self.list, 1)
+        self.shown = label("", soft=True)
+        self.all = button(T("Tout afficher", "Show all"), self.showAll)
         self.picture = art.cutterPicture(self.rows[0], QSize(350, 104), True)
         self.text = label("")
         lay.addWidget(row(self.picture, (self.text, 1), spacing=16))
@@ -540,8 +542,8 @@ class Catalogue(Dialog):
             "Usual sizes and careful speeds: compare with the label of "
             "yours, then suit the speed to the material."), soft=True))
         self.ok = button("", self.take, primary=True)
-        lay.addWidget(row(None, button(T("Annuler", "Cancel"), self.reject),
-                          self.ok))
+        lay.addWidget(row((self.shown, 1), self.all, button(
+            T("Annuler", "Cancel"), self.reject), self.ok))
         self.model.currentIndexChanged.connect(lambda _i: self.filter())
         self.shank.currentIndexChanged.connect(lambda _i: self.filter())
         self.find.textChanged.connect(lambda _t: self.filter())
@@ -567,10 +569,23 @@ class Catalogue(Dialog):
             self.list.item(i).setHidden(not on)
             if on and first < 0:
                 first = i
+        n = sum(not self.list.item(i).isHidden()
+                for i in range(len(self.rows)))
+        left = len(self.rows) - n
+        self.shown.setText(T(
+            f"{n} affichés, {left} masqués par les filtres" if left
+            else f"{n} affichés", f"{n} shown, {left} hidden by the filters"
+            if left else f"{n} shown"))
+        self.all.setEnabled(left > 0)
         now = self.list.currentRow()
         if first >= 0 and (now < 0 or self.list.item(now).isHidden()):
             self.list.setCurrentRow(
                 first, QItemSelectionModel.SelectionFlag.NoUpdate)
+
+    def showAll(self):
+        self.model.setCurrentIndex(0)
+        self.shank.setCurrentIndex(0)
+        self.find.clear()
 
     def show_(self, i):
         if i < 0:
