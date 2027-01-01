@@ -7,7 +7,7 @@ import time
 
 import Utils
 
-from . import library, macros, store
+from . import cutters, library, macros, store
 from .i18n import T
 
 FORMAT = "cncstudio-settings"
@@ -81,6 +81,8 @@ def readCutter(c):
                diameter=real(c["diameter"], .01, 100),
                angle=real(c.get("angle") or 0, 0, 179),
                flutes=int(real(c.get("flutes") or 2, 1, 12)), **speeds(c))
+    out.update({k: v for k, v in cutters.clean(
+        {**c, **out}).items() if k in ("model", *cutters.EXTRA)})
     by = {k: speeds(v) for k, v in (c.get("by") or {}).items()
           if k in materials.ROWS}
     if by:

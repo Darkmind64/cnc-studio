@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QSpinBox,
 
 import Utils
 
-from . import art, library, passes, theme, touch
+from . import art, cutters, library, passes, theme, touch
 from .dialogs import cutterBox
 from .i18n import N, T
 from .widgets import Duo, Panel, button, card, clear, label, number, row
@@ -58,7 +58,8 @@ class CircuitTab(Panel):
 
         def pick(kind):
             return next((c["name"] for c in lib.cutters
-                         if c["kind"] == kind), None)
+                         if c["kind"] == kind and cutters.general(c)),
+                        None)
         self.engraver = cutterBox(engine, pick(library.VBIT),
                                   lambda _t: self.showWidth())
         self.outliner = cutterBox(engine, pick(library.MILL))
@@ -135,7 +136,7 @@ class CircuitTab(Panel):
 
     def showWidth(self):
         c = self.engine.library.raw(self.engraver.currentText())
-        w = library.width(c, self.depth.value())
+        w = cutters.width(c, self.depth.value())
         self.wide.setText(N(T(f"Largeur gravée à cette profondeur : "
                               f"{w:.2f} mm",
                               f"Width engraved at this depth: {w:.2f} mm")))

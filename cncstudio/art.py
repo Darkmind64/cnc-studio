@@ -9,8 +9,7 @@ from PySide6.QtGui import QIcon, QPainter, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QWidget
 
-from . import library, theme
-from .i18n import N
+from . import cutters, theme
 
 WOOD, EDGE, DEEP, DARK = "#e2bd87", "#a87c46", "#86602f", "#5f4120"
 WAY, TIP, STEEL, INK = "#ffffff", "#ff8a1f", "#aeb9c6", "#3b4653"
@@ -587,79 +586,10 @@ ART = {
 }
 
 
-# --- cutters, drawn from their own figures
+# --- cutters
 def cutter(c, w, h, sizes=False):
-    """Lying, tip on the right. With sizes: diameter and angle written"""
-    d, kind = max(.01, float(c["diameter"])), c["kind"]
-    shank = 3.175 if d <= 3.175 else 6.0
-    room = h * (.5 if sizes else .8)
-    k = room / max(shank, d)  # pixels for 1 mm
-    S, r, y = shank * k / 2, max(d * k / 2, .7), h / 2
-    end = w - (max(h * .62, 52) if sizes else 2)
-    edge = max(.8, h / 60)
-    tone = ('<linearGradient id="s" x1="0" y1="0" x2="0" y2="1">'
-            '<stop offset="0" stop-color="#8493a3"/>'
-            '<stop offset=".3" stop-color="#f2f5f8"/>'
-            '<stop offset="1" stop-color="#75838f"/></linearGradient>')
-    line_ = f'stroke="{INK}" stroke-width="{edge:.2f}" ' \
-            'stroke-linejoin="round"'
-    out = [tone]
-    if kind == library.VBIT:
-        half = math.radians(min(max(c["angle"], 5), 175) / 2)
-        r = min(r, S)
-        a = max(end - (S - r) / math.tan(half), w * .22)
-        out.append(area(line([(2, y - S), (a, y - S), (end, y - r),
-                              (end, y + r), (a, y + S), (2, y + S)], True),
-                        "url(#s)", line_))
-        # the flat ground along half of the bit
-        b = max(4, a - (end - a) * .35 - S)
-        out.append(area(f"M{b:.2f} {y:.2f}Q{b + S * .3:.2f} {y - S:.2f} "
-                        f"{min(a, b + S):.2f} {y - S:.2f}L{a:.2f} "
-                        f"{y - S:.2f}L{end:.2f} {y - r:.2f}V{y:.2f}z",
-                        "#dfe6ed", line_))
-    else:
-        tip = {library.DRILL: r * .6, library.BALL: r}.get(kind, 0)
-        long = min(max(r * 7, w * .2), (end - 2) * .62)
-        a = end - long
-        neck = min(abs(S - r) * .9, w * .1)
-        out.append(area(line([(2, y - S), (a - neck, y - S), (a, y - r),
-                              (a, y + r), (a - neck, y + S), (2, y + S)],
-                             True), "url(#s)", line_))
-        body = f"M{a:.2f} {y - r:.2f}H{end - tip:.2f}"
-        if kind == library.DRILL:
-            body += f"L{end:.2f} {y:.2f}L{end - tip:.2f} {y + r:.2f}"
-        elif kind == library.BALL:
-            body += f"A{r:.2f} {r:.2f} 0 0 1 {end - tip:.2f} {y + r:.2f}"
-        else:
-            body += f"V{y + r:.2f}"
-        gold = "#e8b04a" if kind != library.DRILL else "#c3ccd6"
-        out.append(area(body + f"H{a:.2f}z", gold, line_))
-        # the flutes: helices seen from the side
-        if r > 1.4:
-            half = r * (2.6 if kind == library.DRILL else 2.1)
-            step = max(2 * half / max(1, int(c["flutes"])), r * .75)
-            at = a - half
-            while at < end - tip:
-                pts = [(at + half * t / 12, y - r * math.cos(
-                    math.pi * t / 12)) for t in range(13)]
-                pts = [p for p in pts if a <= p[0] <= end - tip]
-                if len(pts) > 1:
-                    out.append(path(line(pts), INK, max(.9, r * .16)))
-                at += step
-    if sizes:
-        x, small = end + h * .1, f'font-size="{max(h * .15, 12):.1f}" ' \
-            'font-family="Segoe UI, DejaVu Sans, sans-serif" fill="@text"'
-        text_ = N(f"Ø {d:g}")
-        out.append(path(f"M{end + 3} {y - r:.2f}H{x + 5:.2f}M{end + 3} "
-                        f"{y + r:.2f}H{x + 5:.2f}", "@accent", 1.4))
-        out.append(f'<text x="{x:.1f}" y="{y - max(r, 1) - h * .06:.1f}" '
-                   f'{small}>{text_}</text>')
-        if kind == library.VBIT:
-            angle = N(f"{c['angle']:g}°")
-            out.append(f'<text x="{x:.1f}" y="'
-                       f'{y + max(r, 1) + max(h * .19, 13):.1f}" {small}>{angle}'
-                       '</text>')
-    return "".join(out)
+    from . import bits
+    return bits.draw(c, w, h, sizes)
 
 
 # --- on the screen
@@ -728,7 +658,8 @@ def icons(w):
 
 def icon(c):
     """A cutter in a list. Same drawing on both themes"""
-    key = c["kind"], c["diameter"], c["angle"], c["flutes"]
+    key = tuple(c.get(k) for k in ("kind", "model", "diameter", "angle",
+                                   "flutes", *cutters.EXTRA))
     if key not in kept:
         kept[key] = QIcon(render(cutter(c, 56, 18), 56, 18, ICON, 3.0))
     return kept[key]

@@ -1,4 +1,5 @@
 """CNC Studio on a simulated GRBL. Needs PySide6 and a display (xvfb)."""
+import math
 import os
 import sys
 import tempfile
@@ -1420,9 +1421,9 @@ class Studio(unittest.TestCase):
         self.assertFalse(c.timer.isActive())
 
     def test_9f_width_of_a_pointed_bit(self):
-        from cncstudio import library
+        from cncstudio import cutters, library
         c = library.starters()[0]
-        self.assertAlmostEqual(library.width(c, 0.1), 0.135, 3)
+        self.assertAlmostEqual(cutters.width(c, 0.1), 0.135, 3)
 
     def test_8_checks_find_problems(self):
         e = self.e
@@ -1465,12 +1466,165 @@ class Studio(unittest.TestCase):
                         self.assertTrue(QSvgRenderer(QByteArray((
                             '<svg xmlns="http://www.w3.org/2000/svg">'
                             f"{body}</svg>").encode())).isValid())
+        from cncstudio import cutters
+        for m in cutters.MODELS:
+            self.assertTrue(art.cutter(cutters.sample(m, library), 56, 18))
+            for d in 0.01, 0.1, 1, 3.175, 6, 100:
+                for more in ({}, dict(shank=6.0), dict(shank=.5, length=90.0),
+                             dict(length=.1, corner=50.0, wide=90.0, neck=.1),
+                             dict(wide=.01, neck=99.0, corner=.01)):
+                    for angle in 0, 90, 179:
+                        c = library.cutter("", cutters.MODELS[m][0], d, angle,
+                                           4, model=m, **more)
+                        for body in (art.cutter(c, 350, 104, True),
+                                     art.cutter(c, 56, 18)):
+                            self.assertNotIn("nan", body)
+                            self.assertNotIn("inf", body)
+                            self.assertLess(len(body), 60000)
+                            self.assertTrue(QSvgRenderer(QByteArray((
+                                '<svg xmlns="http://www.w3.org/2000/svg">'
+                                f"{body}</svg>").encode())).isValid())
         d = Cutters(self.w.engine, self.w)
         d.show()
         before = d.picture.grab().toImage()
         d.w["diameter"].setValue(2.5)
         self.assertNotEqual(before, d.picture.grab().toImage())
         d.close()
+
+    def testCatalogue(self):
+        """Names of their own, a sound profile, a file that keeps all"""
+        from cncstudio import cutters, library, materials, transfer
+        rows = cutters.catalogue(self.w.engine.library.machine("cubiko"))
+        self.assertGreater(len(rows), 200)
+        self.assertEqual(len({c["name"] for c in rows}), len(rows))
+        shown = [m for f in cutters.FAMILIES for m in f[2]]
+        self.assertEqual(sorted(shown), sorted(cutters.MODELS))
+        self.assertEqual({cutters.model(c) for c in rows},
+                         set(cutters.MODELS))
+        for c in rows:
+            p = cutters.profile(c)
+            self.assertEqual(p, sorted(p), c["name"])
+            self.assertEqual([h for _r, h in p], sorted(h for _r, h in p))
+            self.assertAlmostEqual(2 * p[-1][0], cutters.wide(c), 3)
+            self.assertLessEqual(p[-1][1], cutters.length(c) + .25,
+                                 c["name"])
+            self.assertLessEqual(c["feedz"], c["feed"])
+            self.assertLessEqual(c["feed"], 1000)
+            self.assertLessEqual(c["rpm"], 10000)
+            self.assertEqual(cutters.clean(c), c)
+            self.assertEqual(transfer.readCutter(c), c)
+            self.assertEqual(library.sound(dict(cutters=[c]))["cutters"],
+                             [c])
+            self.assertTrue(materials.suggest(c, "alu"))
+        # a file changed by hand: the plain model, no odd figure
+        odd = cutters.clean({**rows[0], "model": "pcb", "shank": "x",
+                             "neck": -1, "wide": float("nan")})
+        self.assertEqual(cutters.model(odd), "mill")
+        self.assertFalse({"model", "shank", "neck", "wide"} & set(odd))
+
+    def testProfilesInFinishedPart(self):
+        from cncstudio import cutters, library, solid
+
+        def cut(m, x, d, z=-3.0, **more):
+            """Height at a distance from a straight groove"""
+            c = library.cutter("", cutters.MODELS[m][0], d, more.pop(
+                "angle", 0.0), 2, model=m, **more)
+            H, _G, _xs, ys = solid.machine(
+                np.array([(0, 0, z, 30, 0, z)], np.float32),
+                np.array([1], np.uint8), c, 20.0, 400000)
+            return float(H[abs(ys - x).argmin(), H.shape[1] // 2])
+        self.assertAlmostEqual(cut("bull", 0, 6, corner=1.0), -3, 2)
+        self.assertAlmostEqual(cut("bull", 2.9, 6, corner=1.0),
+                               -3 + 1 - math.sqrt(1 - .81), delta=.3)
+        # rounds an edge: highest at the end of its radius
+        self.assertAlmostEqual(cut("round", 1.9, 4, corner=3.0), -3, 1)
+        self.assertAlmostEqual(cut("round", 3.5, 4, corner=3.0),
+                               -3 + math.sqrt(9 - 1.5 ** 2), delta=.3)
+        c = library.cutter("", "ball", 1.0, 20.0, 2, model="tapered",
+                           wide=6.0)
+        t = math.tan(math.radians(10))
+        self.assertAlmostEqual(
+            float(solid.shapeOf(c)[1](1.0)),
+            .5 * (1 - math.sin(math.radians(10)))
+            + (1 - .5 * math.cos(math.radians(10))) / t, 3)
+        # wider below its neck: the surface stays above the head
+        t = dict(length=1.0, neck=4.0)
+        self.assertAlmostEqual(cut("tslot", 1, 10, **t), -3, 2)
+        self.assertEqual(cut("tslot", 4, 10, **t), 0)
+        self.assertAlmostEqual(cut("tslot", 4, 10, z=-.5, **t), -.5, 2)
+        tail = dict(length=6.0, angle=14.0)
+        self.assertEqual(cut("dovetail", 4.8, 10, **tail), 0)
+        self.assertAlmostEqual(cut("dovetail", 4.1, 10, **tail), -3, 1)
+        # the special ones are never chosen without asking
+        lib = self.w.engine.library
+        keep = list(lib.cutters)
+        lib.cutters.insert(0, library.cutter("x", "drill", .8, 90, 2,
+                                             model="spot"))
+        try:
+            self.assertNotEqual(lib.drillFor(.8)["name"], "x")
+        finally:
+            lib.cutters[:] = keep
+
+    def testCatalogueWindow(self):
+        from cncstudio import cutters
+        from cncstudio.dialogs import Catalogue
+        e = self.w.engine
+        lib = e.library
+        keep, old = list(lib.cutters), lib.cutterName
+        machine = lib.machineId
+        lib.machineId = "cubiko"
+        try:
+            c = Catalogue(e, self.w)
+
+            def seen():
+                return [r for i, r in enumerate(c.rows)
+                        if not c.list.item(i).isHidden()]
+            self.assertEqual({r["shank"] for r in seen()}, {3.175})
+            c.shank.setCurrentIndex(0)
+            self.assertEqual(len(seen()), len(c.rows))
+            c.model.setCurrentIndex(c.model.findData("ball"))
+            self.assertEqual({r["kind"] for r in seen()}, {"ball"})
+            c.find.setText("2")
+            self.assertTrue(all(r["diameter"] == 2 or r.get("length") == 2
+                                for r in seen()))
+            self.assertTrue(seen())
+            c.find.setText("zzz")
+            self.assertFalse(seen())
+            c.find.setText("")
+            c.model.setCurrentIndex(0)
+            self.assertFalse(c.ok.isEnabled())
+            want = [next(i for i, r in enumerate(c.rows)
+                         if cutters.model(r) == m)
+                    for m in ("bull", "pcb", "tapered")]
+            for i in want:
+                c.list.item(i).setSelected(True)
+            c.take()
+            self.assertEqual(len(c.chosen), 3)
+            d = Cutters(e, self.w)
+            for r in c.chosen:
+                lib.cutters.append(r)
+            for r in c.chosen:  # shown and kept as they are
+                d.fill(r["name"])
+                before = dict(r)
+                before.pop("limit", None)
+                d.store()
+                after = dict(d.current())
+                self.assertEqual(after.pop("limit"), 0)
+                self.assertEqual(after, before)
+            d.fill(c.chosen[0]["name"])
+            self.assertTrue(d.form.isRowVisible(d.w["corner"]))
+            self.assertFalse(d.form.isRowVisible(d.w["neck"]))
+            d.kind.setCurrentIndex(d.kind.findData("vflute"))
+            self.assertFalse(d.form.isRowVisible(d.w["corner"]))
+            d.store()
+            self.assertEqual((d.current()["kind"], d.current()["model"]),
+                             ("vbit", "vflute"))
+            self.assertNotIn("corner", d.current())
+        finally:
+            lib.cutters[:] = keep
+            lib.machineId, lib.cutterName = machine, old
+            lib.apply()
+            lib.save()
 
     # --- 0.16.0
     def shapesOf(self, *boxes):

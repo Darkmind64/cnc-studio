@@ -6,7 +6,7 @@ import math
 import numpy as np
 from PySide6.QtCore import QThread, Signal
 
-from . import library
+from . import cutters
 from .toolpath import CUT, RAPID
 
 CELLS = 700_000
@@ -29,16 +29,23 @@ class Stock:
 def shapeOf(c):
     """Radius of the cutter at its widest, and height of its cutting edge
     above its tip at a distance from its axis"""
-    r, kind = max(c["diameter"], .01) / 2, c["kind"]
-    if kind == library.VBIT and c["angle"]:
-        slope = 1 / math.tan(math.radians(min(c["angle"], 178) / 2))
-        return max(r, 3.175 / 2), lambda d: np.maximum(d - r, 0) * slope
-    if kind == library.BALL:
-        return r, lambda d: r - np.sqrt(np.maximum(r * r - d * d, 0))
-    if kind == library.DRILL:
-        slope = 1 / math.tan(math.radians(59))
-        return r, lambda d: d * slope
-    return r, None
+    rows = cutters.profile(c)
+    if len(rows) == 1:
+        return rows[0][0], None
+    r, z = np.array(rows).T
+    return float(r[-1]), lambda d: np.interp(d, r, z)
+
+
+def roofOf(c):
+    """Height above the tip where a cutter that is wider at its bottom ends,
+    at a distance from its axis. The material above it stays"""
+    m, r = cutters.model(c), c["diameter"] / 2
+    if m not in cutters.UNDERCUT:
+        return None
+    n, high = cutters.neck(c) / 2, cutters.length(c)
+    return lambda d: np.where(
+        d <= n, np.inf, high if m == "tslot"
+        else high * np.clip((r - d) / max(r - n, 1e-6), 0, 1))
 
 
 def merge(seg, kind, step):
@@ -73,9 +80,9 @@ def machine(seg, kind, c, thickness, cells=CELLS, told=None, stopped=None):
     s = seg[under & (kind == CUT)]
     lo = np.minimum(s[:, :2].min(0), s[:, 3:5].min(0)).astype(float)
     hi = np.maximum(s[:, :2].max(0), s[:, 3:5].max(0)).astype(float)
-    widest, edge = shapeOf(c)
+    (widest, edge), roof = shapeOf(c), roofOf(c)
     deep = float(-min(s[:, 2].min(), s[:, 5].min()))
-    r = min(widest, library.width(c, deep) / 2)
+    r = min(widest, cutters.width(c, deep) / 2)
     margin = r + max(1.0, .04 * float((hi - lo).max()))
     lo, hi = lo - margin, hi + margin
     size = hi - lo
@@ -100,12 +107,13 @@ def machine(seg, kind, c, thickness, cells=CELLS, told=None, stopped=None):
             stamp(H, G, xs, ys, cell, lo, r, edge,
                   x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0,
                   z0 + (z1 - z0) * t0, x0 + (x1 - x0) * t1,
-                  y0 + (y1 - y0) * t1, z0 + (z1 - z0) * t1, k == RAPID)
+                  y0 + (y1 - y0) * t1, z0 + (z1 - z0) * t1, k == RAPID,
+                  roof)
     return H, G, xs, ys
 
 
 def stamp(H, G, xs, ys, cell, lo, widest, edge, x0, y0, z0, x1, y1, z1,
-          rapid):
+          rapid, roof=None):
     low = min(z0, z1)
     if low >= -1e-5:
         return
@@ -128,6 +136,8 @@ def stamp(H, G, xs, ys, cell, lo, widest, edge, x0, y0, z0, x1, y1, z1,
     inside = d2 <= r * r
     if edge is not None:
         z = z + edge(np.maximum(np.sqrt(d2) - cell / 2, 0))
+    if roof is not None:
+        inside &= z + roof(np.sqrt(d2)) > 0
     new = np.where(inside, np.minimum(z, 0), 0).astype(np.float32)
     part = H[j0:j1, i0:i1]
     if rapid:

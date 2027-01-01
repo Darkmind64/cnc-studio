@@ -2,6 +2,7 @@
 """Checks before a program is sent. BLOCK stops the start, WARN asks."""
 from CNC import CNC
 
+from . import cutters
 from .i18n import N, T
 from .toolpath import travel
 
@@ -252,6 +253,11 @@ def run(engine, at=None):
                     "Rapid move below the surface"),
             T(f"{p.sinkingRapids} déplacement(s) G0 en X/Y avec Z négatif.",
               f"{p.sinkingRapids} G0 move(s) in X/Y with a negative Z."))
+    c = engine.library.raw(engine.inUse())
+    if cutters.model(c) in cutters.UNDERCUT:
+        add(WARN, T("Cette fraise coupe en dessous de son col",
+                    "This cutter cuts below its neck"), cutters.use(
+                        cutters.model(c)))
     add(OK, T(f"Profondeur maximale {-min(cut[0][2], 0):.2f} mm",
               f"Deepest cut {-min(cut[0][2], 0):.2f} mm"))
     return out

@@ -3,7 +3,7 @@
 from shapely import STRtree
 from shapely.geometry import MultiPolygon, Point, Polygon
 
-from . import library
+from . import cutters, library
 from .passes import chains
 from .toolpath import CUT
 
@@ -72,7 +72,8 @@ def zones(outlines, d, side=INSIDE, islands=False):
 def better(lib, outlines, d, side, islands):
     """The largest end mill of the library that goes everywhere"""
     for c in sorted(lib.cutters, key=lambda c: -c["diameter"]):
-        if c["kind"] in (library.MILL, library.BALL) and c["diameter"] < d \
+        if c["kind"] in (library.MILL, library.BALL) \
+                and cutters.general(c) and c["diameter"] < d \
                 and not zones(outlines, c["diameter"], side, islands):
             return c
     return None

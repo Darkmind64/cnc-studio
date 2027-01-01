@@ -8,7 +8,7 @@ import fileformats
 from CNC import CNC
 from GCode import Block
 
-from . import library
+from . import cutters, library
 from .i18n import N, T
 
 COPPER, OUTLINE, DRILL = "copper", "outline", "drill"
@@ -152,7 +152,7 @@ class Builder:
         outline = (blocksOf(files[OUTLINE], 0.1) if files.get(OUTLINE)
                    else None)
         lib.apply(engraver)
-        wide = library.width(engraver, depth)
+        wide = cutters.width(engraver, depth)
         copper = blocksOf(files[COPPER], wide)
         self.measure(outline or [b for b in copper if "copper" in b.name()])
         self.close([b for b in copper if "copper" in b.name()], wide)
@@ -234,7 +234,8 @@ class Builder:
     def slots(self, slots, thickness):
         lib = self.engine.library
         mills = sorted((lib.suited(c, BOARD) for c in lib.cutters
-                        if c["kind"] == library.MILL),
+                        if c["kind"] == library.MILL
+                        and cutters.general(c)),
                        key=lambda c: -c["diameter"])
         by = {}
         for size, b in slots:

@@ -11,7 +11,8 @@ import os
 import Utils
 from CNC import CNC
 
-from . import store, toolpath
+from . import cutters, store, toolpath
+from .cutters import BALL, DRILL, MILL, VBIT
 from .i18n import T
 
 # id, brand, name, X, Y, Z travel (mm), fastest feed (mm/min, None when the
@@ -78,20 +79,16 @@ def builtinMachines():
     return out
 
 
-MILL, VBIT, DRILL, BALL = "mill", "vbit", "drill", "ball"
-
-
 def kinds():
-    return {MILL: T("Fraise droite", "End mill"),
-            VBIT: T("Pointe à graver", "Engraving bit"),
-            DRILL: T("Foret", "Drill"),
-            BALL: T("Fraise boule", "Ball nose")}
+    return {k: cutters.title(k) for k in (MILL, VBIT, DRILL, BALL)}
 
 
 def cutter(name, kind, diameter, angle=0.0, flutes=2, feed=300.0, feedz=60.0,
-           stepz=0.5, rpm=9000):
+           stepz=0.5, rpm=9000, **more):
+    """more: model, shank, length... see cutters.py"""
     return dict(name=name, kind=kind, diameter=diameter, angle=angle,
-                flutes=flutes, feed=feed, feedz=feedz, stepz=stepz, rpm=rpm)
+                flutes=flutes, feed=feed, feedz=feedz, stepz=stepz, rpm=rpm,
+                **more)
 
 
 def starters():
@@ -109,14 +106,6 @@ def starters():
                0.8),
         cutter(T("Foret 1 mm", "Drill 1 mm"), DRILL, 1.0, 0, 2, 60, 60, 1.0),
     ]
-
-
-def width(c, depth):
-    """Width a cutter leaves at a depth: a pointed bit cuts wider deeper"""
-    if c["kind"] == VBIT and c["angle"]:
-        return c["diameter"] + 2 * abs(depth) * math.tan(
-            math.radians(c["angle"] / 2))
-    return c["diameter"]
 
 
 def sound(data):
@@ -140,7 +129,7 @@ def sound(data):
                    "source": "", "baud": 115200, "controller": "GRBL1", **m}
                   for m in good(data.get("machines"),
                                 ("id", "brand", "name"), "xyz")],
-        cutters=[c for c in good(
+        cutters=[cutters.clean(c) for c in good(
             data.get("cutters"), ("name", "kind"),
             ("diameter", "angle", "flutes", "feed", "feedz", "stepz", "rpm"))
             if c["kind"] in kinds() and isinstance(c.get("by", {}), dict)])
@@ -275,6 +264,7 @@ class Library:
 
     def drillFor(self, diameter):
         c = next((c for c in self.cutters if c["kind"] == DRILL
+                  and cutters.general(c)
                   and abs(c["diameter"] - diameter) < 0.051), None)
         if c is None:
             c = cutter(T(f"Foret {diameter:g} mm", f"Drill {diameter:g} mm"),
@@ -317,8 +307,9 @@ class Library:
                          ("flutes", c["flutes"]), ("stepover", 40.0),
                          ("shape", {VBIT: "V-cutting", BALL: "Ball End"}.get(
                              c["kind"], "Square End")),
-                         ("axis", max(3.175, c["diameter"])),
-                         ("length", max(20.0, 8 * c["diameter"]))):
+                         ("axis", max(3.175, cutters.wide(c))),
+                         ("length", c.get("length") or max(
+                             20.0, 8 * c["diameter"]))):
                 em.values[f"{k}.{i}"] = v
         em.n = len(rows)
         em.current = at

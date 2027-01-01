@@ -8,7 +8,7 @@ Sienci): wood 600 to 1200 mm/min, plastics 500 to 1000, engraving of circuits
 cutter."""
 import math
 
-from . import library
+from . import cutters, library
 from .i18n import T
 
 # id: name fr, en, chip (mm by tooth, for 3.175 mm), depth of a pass (part of
@@ -68,7 +68,7 @@ def suggest(c, key, machine=None):
     m = machine or {}
     rpm = min(fast, m.get("rpm") or 10000)
     top = min(1000, m.get("feed") or 1000)
-    d = max(c["diameter"], .05)
+    d, model = max(c["diameter"], .05), cutters.model(c)
     kind = c["kind"]
     if kind == library.VBIT:
         feed, step = engrave, light
@@ -83,6 +83,12 @@ def suggest(c, key, machine=None):
         teeth = min(int(c["flutes"]), 2)  # more: the chips do not get out
         feed = rpm * teeth * chip * size
         step = part * min(d, 6.0) * (.6 if kind == library.BALL else 1)
+        if model == "surface":
+            step *= .25
+        elif model in ("tslot", "dovetail", "round"):
+            feed *= .5
+            if model in cutters.UNDERCUT:  # at its final depth at once
+                step = max(step, cutters.length(c))
         down = feed * plunge
     feed = min(feed, top)
     return dict(feed=float(neat(feed, 10)),
