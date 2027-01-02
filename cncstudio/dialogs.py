@@ -618,7 +618,12 @@ def cutterBox(engine, name=None, changed=None):
         for c in engine.library.cutters:
             w.addItem(art.icon(c), c["name"])
         w.setCurrentIndex(max(0, w.findText(select or "")))
+        w.view().setMinimumWidth(min(
+            w.view().sizeHintForColumn(0) + 30, 560))
         w.blockSignals(False)
+    # the names of the catalogue are long: without this they push the page
+    # out of its column. The list shows them whole
+    w.setMinimumWidth(150)
     w.refill = fill
     fill(name)
     if changed:

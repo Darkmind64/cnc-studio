@@ -2874,6 +2874,64 @@ class Studio(unittest.TestCase):
             e.library.apply()
         self.assertTrue(e.homed)
 
+    def testLongNamesStayInTheirColumn(self):
+        """A long name of the catalogue pushed the page out of sight"""
+        from cncstudio import cutters
+        from cncstudio.widgets import Panel
+        lib, w = self.e.library, self.w
+        keep = list(lib.cutters)
+        try:
+            lib.cutters.append(library_cutter := dict(
+                keep[0], name="Fraise en V à plaquette 110° " * 3))
+            w.libraryChanged()
+            w.prepare.circuit.refill()
+            QApplication.processEvents()
+            for page in w.prepare.findChildren(Panel):
+                self.assertLessEqual(
+                    page.widget().minimumSizeHint().width(), 430,
+                    type(page).__name__)
+            self.assertEqual(cutters.model(library_cutter), "vbit")
+        finally:
+            lib.cutters[:] = keep
+            w.libraryChanged()
+            w.prepare.circuit.refill()
+
+    def testStuckThreadDoesNotKeepTheProgram(self):
+        """The port may never answer: the program ends anyway"""
+        import subprocess
+        code = (
+            "import sys, threading, time; sys.path.insert(0, %r)\n"
+            "sys.path.insert(0, %r)\n"
+            "import cncstudio.app as a\n"
+            "from PySide6.QtCore import QTimer\n"
+            "from cncstudio.window import Window\n"
+            "def stuck():\n"
+            "    threading.Thread(target=time.sleep, args=(99,)).start()\n"
+            "show = Window.show\n"
+            "def once(w):\n"
+            "    show(w); stuck()\n"
+            "    w.chooseMachine = lambda: None\n"
+            "    QTimer.singleShot(1500, w.leave)\n"
+            "Window.show = once\n"
+            "a.main(['x'])\n") % (REPO, os.path.join(REPO, "bCNC"))
+        where = tempfile.mkdtemp()
+        t = time.time()
+        r = subprocess.run([sys.executable, "-c", code], timeout=60, env={
+            **os.environ, "CNCSTUDIO_CONFIG": where})
+        self.assertEqual(r.returncode, 0)
+        self.assertLess(time.time() - t, 40)
+        self.assertTrue(os.path.exists(os.path.join(where, "settings.ini")))
+        self.assertFalse(os.path.exists(os.path.join(where, "running.json")))
+
+    def testWhyAnUpdateFailed(self):
+        self.assertTrue(updater.reason())
+        old = getattr(updater, "holders")
+        updater.holders = lambda _p: ["Explorateur"]
+        try:
+            self.assertIn("Explorateur", updater.reason())
+        finally:
+            updater.holders = old
+
     def testLanguagesOffered(self):
         s = Settings(self.w)
         self.assertEqual([s.lang.itemData(i) for i in range(s.lang.count())],

@@ -69,16 +69,16 @@ def main(argv=None):
     from . import store
     if store.damaged:
         QTimer.singleShot(200, w.tellDamaged)
+    w.sure = True
     w.updater.start()
     if "--update-failed" in argv:
         from .i18n import T
+        from .updater import reason
         QTimer.singleShot(500, lambda: w.tell(T(
             "La mise à jour n'a pas pu remplacer les fichiers. La version "
-            f"{__version__} est restée en place. Un antivirus bloque peut-"
-            "être un fichier : réessayez dans quelques minutes.",
+            f"{__version__} est restée en place.",
             "The update could not replace the files. Version "
-            f"{__version__} is still there. An antivirus may hold a file: "
-            "try again in a few minutes.")))
+            f"{__version__} is still there.") + " " + reason()))
     from . import autostart
     if startup or autostart.wanted():
         w.connector = autostart.Connector(w)
@@ -88,4 +88,13 @@ def main(argv=None):
         w.openFile(argv[1])
     elif w.engine.memory.data:
         QTimer.singleShot(600, w.offerResume)
-    sys.exit(app.exec())
+    code = app.exec()
+    # Everything is saved and the machine is released. A thread stuck in the
+    # driver of its port would keep the program, unseen, and its files: the
+    # next update could not replace them
+    for out in sys.stdout, sys.stderr:
+        try:
+            out.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+    os._exit(code)

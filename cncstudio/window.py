@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 import html
 import os
+import time
 
 from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import (QFontDatabase, QIcon, QImage, QKeySequence,
@@ -1358,6 +1359,23 @@ class Window(QMainWindow):
     def tell(self, text):
         messages.tell(self, APP, text)
 
+    sure = False  # the program ends with this window
+
+    def endAnyway(self):
+        """The driver of a port may never answer: out after a while, with
+        the settings saved"""
+        import threading
+        try:
+            self.engine.saveConfig()
+            self.engine.keep()
+        except OSError:
+            pass
+
+        def end():
+            time.sleep(20)
+            os._exit(0)
+        threading.Thread(target=end, daemon=True).start()
+
     def leave(self):
         """Closes for an update: the program was saved or left just before"""
         self.leaving = True
@@ -1375,6 +1393,8 @@ class Window(QMainWindow):
             ev.ignore()
             return
         self.setup.jog.halt()
+        if self.sure:
+            self.endAnyway()
         touch.set_(self, False)
         self.phone.set_(False)
         self.view.end()

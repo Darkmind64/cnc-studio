@@ -36,6 +36,7 @@ AGENT = {"User-Agent": f"CNC-Studio/{__version__}"}
 PREFIX = "cncstudio-update-"
 EXE = APP + ".exe"
 DAY = 86400
+LOG = "update-log.txt"  # of the setup
 
 
 def number(text):
@@ -133,7 +134,8 @@ def install(path):
     """Starts what replaces the program once it is closed"""
     if not portable():
         launch([path, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
-                "/CLOSEAPPLICATIONS", f"/DIR={folder()}"])
+                "/CLOSEAPPLICATIONS", f"/DIR={folder()}",
+                f"/LOG={os.path.join(Utils.configDir, LOG)}"])
         return
     probe = os.path.join(folder(), "update.tmp")
     with open(probe, "w"):  # fails here rather than half way
@@ -161,6 +163,54 @@ def ended(pid, seconds):
         return k.WaitForSingleObject(h, int(seconds * 1000)) == 0
     finally:
         k.CloseHandle(h)
+
+
+def holders(paths):
+    """Names of the other programs that use files, as Windows knows them"""
+    import ctypes
+    from ctypes import wintypes as t
+
+    class Process(ctypes.Structure):
+        _fields_ = [("pid", t.DWORD), ("start", t.FILETIME),
+                    ("name", t.WCHAR * 256), ("service", t.WCHAR * 64),
+                    ("kind", t.DWORD), ("status", t.DWORD),
+                    ("session", t.DWORD), ("restartable", t.BOOL)]
+    rm = ctypes.WinDLL("rstrtmgr")
+    h, key = t.DWORD(), ctypes.create_unicode_buffer(33)
+    if rm.RmStartSession(ctypes.byref(h), 0, key):
+        return []
+    try:
+        files = (t.LPCWSTR * len(paths))(*paths)
+        if rm.RmRegisterResources(h, len(paths), files, 0, None, 0, None):
+            return []
+        need, n, why = t.UINT(), t.UINT(32), t.DWORD()
+        rows = (Process * 32)()
+        if rm.RmGetList(h, ctypes.byref(need), ctypes.byref(n), rows,
+                        ctypes.byref(why)):
+            return []
+        return sorted({r.name for r in rows[:n.value]
+                       if r.pid != os.getpid() and r.name})
+    finally:
+        rm.RmEndSession(h)
+
+
+def reason():
+    """Why an update could not replace the files, and what to do"""
+    found = []
+    try:
+        found = holders([os.path.join(d, f) for d, _s, names in os.walk(
+            folder()) for f in names])
+    except (OSError, AttributeError):
+        pass
+    who = ", ".join(found)
+    return (T(f"Ses fichiers sont utilisés par : {who}. Fermez-le, puis "
+              "recommencez.", f"Its files are used by: {who}. Close it, then "
+              "try again.") if found else
+            T("Un fichier était encore utilisé. Recommencez, ou redémarrez "
+              "le PC puis installez la nouvelle version depuis la page de "
+              "téléchargement.", "A file was still in use. Try again, or "
+              "restart the computer and install the new version from the "
+              "download page."))
 
 
 def patiently(act):
