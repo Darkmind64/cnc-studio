@@ -5,7 +5,8 @@ import time
 import numpy as np
 from PySide6.QtCore import QSize, QEvent, Qt, QTimer
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QComboBox,
+                               QGridLayout,
                                QHBoxLayout, QLabel, QLineEdit, QProgressBar,
                                QPushButton, QSizePolicy, QSpinBox, QTabWidget,
                                QVBoxLayout, QWidget)
@@ -13,7 +14,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QGridLayout,
 import Utils
 from CNC import CNC
 
-from . import art, library, messages, theme
+from . import art, library, messages, theme, trial
 from .i18n import N, T
 from .macros import MacroTab
 from .resume import cuts, locate
@@ -318,6 +319,7 @@ class Setup(QTabWidget):
         self.addTab(self.movePage(), T("Déplacer", "Move"))
         self.addTab(self.probePage(), T("Palper", "Probe"))
         self.addTab(self.mapPage(), T("Relief", "Relief"))
+        self.addTab(self.trialPage(), T("Essais", "Trials"))
         self.addTab(self.placePage(), T("Repères", "Places"))
         self.addTab(self.spindlePage(), T("Broche", "Spindle"))
         self.macros = MacroTab(engine)
@@ -347,8 +349,10 @@ class Setup(QTabWidget):
         self.home = button(T("Origine machine", "Home"), e.home, icon="home")
         self.outline = button(T("Faire le tour", "Trace the outline"),
                               self.trace, tip=T(
-            "Parcourt l'encombrement à la hauteur de sécurité",
-            "Goes around the program at the safe height"))
+            "Parcourt l'encombrement du programme sans usiner, broche "
+            "arrêtée. Forme et hauteur : onglet Essais",
+            "Goes around the program without machining, spindle stopped. "
+            "Shape and height: Trials tab"))
         self.line = rule()
         self.moves = p.add(Duo([self.jog], [
             self.line, self.axes,
@@ -396,6 +400,96 @@ class Setup(QTabWidget):
         p.add(Duo(fields, [test, self.probe]))
         p.end()
         return p
+
+    def trialPage(self):
+        """Around the program in the air, and a touch where it enters"""
+        p = Panel()
+        p.add(label(T("Essais avant l'usinage", "Trials before machining"),
+                    h=1))
+        self.way = QComboBox()
+        self.way.addItem(T("Rectangle", "Rectangle"), trial.BOX)
+        self.way.addItem(T("Au plus près du tracé", "Close to the path"),
+                         trial.SHAPE)
+        self.way.setCurrentIndex(max(0, self.way.findData(
+            Utils.getStr("Studio", "trialway", trial.BOX))))
+        self.way.currentIndexChanged.connect(lambda _i: Utils.setStr(
+            "Studio", "trialway", self.way.currentData()))
+        self.wayZ = number(Utils.getFloat("Studio", "trialz", 5.0), 0.5, 100,
+                           1)
+        self.wayF = number(Utils.getFloat("Studio", "trialfeed", 1000), 50,
+                           5000, 0, 100, " mm/min")
+        for w, key in ((self.wayZ, "trialz"), (self.wayF, "trialfeed")):
+            w.valueChanged.connect(
+                lambda v, key=key: Utils.setStr("Studio", key, str(v)))
+        self.wayGo = button(T("Faire le tour", "Trace the outline"),
+                            self.trace, primary=True)
+        left = [card(
+            label(T("Encombrement du tracé", "Size of the path"), h=2),
+            label(T("Parcourt le tour du programme sans usiner, broche "
+                    "arrêtée, pour vérifier la place et les brides.",
+                    "Goes around the program without machining, spindle "
+                    "stopped, to check the room and the clamps."),
+                  soft=True),
+            row((label(T("Parcours", "Way")), 1), (self.way, 2)),
+            row((label(T("Hauteur au-dessus de Z0", "Height above Z0")), 1),
+                self.wayZ),
+            row((label(T("Vitesse", "Speed")), 1), self.wayF), self.wayGo)]
+        self.touchGo = button(T("Toucher la pièce", "Touch the work"),
+                              self.touchWork, primary=True)
+        self.touchText = label("", soft=True)
+        self.lower = button(T("Baisser Z0 de 0,02 mm", "Lower Z0 by 0.02 mm"),
+                            lambda: self.nudge(-.02), tip=T(
+                                "Pour graver plus profond",
+                                "To engrave deeper"))
+        self.higher = button(T("Remonter Z0 de 0,02 mm",
+                               "Raise Z0 by 0.02 mm"),
+                             lambda: self.nudge(.02), tip=T(
+                                 "Pour graver moins profond",
+                                 "To engrave less deep"))
+        right = [card(
+            label(T("Toucher d'essai", "Trial touch"), h=2),
+            label(T("Broche en marche, descend au premier point gravé, "
+                    "remonte et revient à X0 Y0. La marque montre si Z0 est "
+                    "juste.", "Spindle on, goes down at the first point "
+                    "engraved, up again and back to X0 Y0. The mark shows "
+                    "whether Z0 is right."), soft=True),
+            self.touchText, self.touchGo,
+            label(T("Pas de marque : baissez Z0. Marque trop large : "
+                    "remontez-le.", "No mark: lower Z0. Mark too wide: raise "
+                    "it."), soft=True),
+            row((expand(self.lower), 1), (expand(self.higher), 1)))]
+        p.add(Duo(left, right))
+        p.end()
+        return p
+
+    def touchWork(self):
+        e = self.engine
+        t = trial.Touch(e)
+        missing = [a.upper() for a in "xyz" if a not in e.zeroed]
+        if not t.problem and e.lostPlace():
+            t.problem = T("Position perdue : refaites l'origine machine ou "
+                          "les zéros.", "Position lost: home the machine or "
+                          "set the zeros again.")
+        if not t.problem and e.passCutter and e.zCutter != e.passCutter:
+            t.problem = T(f"Montez « {e.passCutter} », puis refaites le zéro "
+                          "Z.", f"Fit “{e.passCutter}”, then set the Z zero "
+                          "again.")
+        if t.problem:
+            e.sig.failed.emit(T("Toucher d'essai impossible",
+                                "No trial touch"), t.problem)
+            return
+        text = t.text()
+        if missing:
+            text += "\n\n" + T(
+                "Attention, zéro non réglé depuis la connexion : ",
+                "Careful, zero not set since the connection: ") \
+                + ", ".join(missing)
+        if messages.ask(self, T("Toucher la pièce ?", "Touch the work?"),
+                        text, T("Toucher", "Touch")) and e.ready():
+            t.run()
+
+    def nudge(self, d):
+        trial.nudge(self.engine, d)
 
     def placePage(self):
         """Centre of the work, position typed in, places kept"""
@@ -591,23 +685,8 @@ class Setup(QTabWidget):
         e.sendGCode("G90G21G0X0Y0")
 
     def trace(self):
-        box = self.engine.path.cutBounds()
-        if not box:
-            return
-        (x0, y0, _z), (x1, y1, _t) = box
-        beyond = self.engine.outside(*box, axes="xy")
-        if beyond:
-            self.engine.sig.failed.emit(
-                T("Le programme sort de la course",
-                  "The program leaves the travel"), ", ".join(beyond))
-            return
-        self.engine.job = "trace"
-        lines = ["G90G21"]
-        if CNC.vars["wz"] < self.engine.safeZ():
-            lines.append(f"G0Z{self.engine.safeZ():.3f}")
-        lines += [f"G0X{x:.3f}Y{y:.3f}" for x, y in (
-            (x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
-        self.engine.submit(lines, job=True)
+        trial.trace(self.engine, self.way.currentData(), self.wayZ.value(),
+                    self.wayF.value())
 
     def probeZ(self):
         self.engine.probeZ(self.plate.value(), self.dist.value(),
@@ -673,7 +752,11 @@ class Setup(QTabWidget):
             "Alarm", "ALARM")
         self.home.setEnabled((ok or alarm) and not e.estop())
         box = self.engine.path.cutBounds()
-        self.outline.setEnabled(ok and box is not None)
+        for b in (self.outline, self.wayGo, self.touchGo):
+            b.setEnabled(ok and box is not None)
+        for b in (self.lower, self.higher):
+            b.setEnabled(ok and e.still() and "z" in e.zeroed and (
+                not e.passCutter or e.zCutter == e.passCutter))
         self.fake.setVisible(self.engine.simulator is not None)
         if contact:
             self.tested = True
@@ -694,6 +777,10 @@ class Setup(QTabWidget):
     def showMap(self):
         g = self.engine.gcode.probe
         box = self.engine.path.cutBounds()
+        at = trial.contact(self.engine.path)
+        self.touchText.setText(N(T(
+            f"Premier contact : X {at[0]:.2f} Y {at[1]:.2f}",
+            f"First contact: X {at[0]:.2f} Y {at[1]:.2f}")) if at else "")
         if box:
             d = box[1] - box[0]
             self.area.setText(N(T(

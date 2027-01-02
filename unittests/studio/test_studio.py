@@ -2312,6 +2312,132 @@ class Studio(unittest.TestCase):
         e.setZero("xyz")
         self.assertTrue(wait(lambda: CNC.vars["wz"] == 0 and e.still()))
 
+    def testCopperClearedAround(self):
+        """More copper goes, the tracks beside stay whole, spindle on"""
+        from shapely.geometry import LineString, box
+        from shapely.ops import unary_union
+        from cncstudio import cutters, fit, passes
+        e = self.e
+        bit, mill = e.library.cutters[0], e.library.cutters[1]
+        files = passes.findFiles(os.path.join(HERE, "board"))
+        wide = cutters.width(bit, 0.1)
+        lengths = []
+        for clear in (0, 0.05, 0.5):
+            b = passes.Builder(e)
+            p = b.build(files, bit, 0.1, mill, 1.6, 4, clear)[0]
+            self.assertEqual(p.blocks[-1][0], "Footer")
+            b.load([x for x in passes.blocksOf(files["copper"], wide)
+                    if "copper" in x.name()])
+            b.place()
+            e.refresh()
+            copper = fit.evenOdd(fit.shapes(e, e.editor.blocks))
+            passes.show(e, p)
+            self.assertEqual(e.path.errors, [])
+            s = e.path.seg[(e.path.kind == 1) & e.path.enabled].astype(float)
+            s = s[(s[:, 0] != s[:, 3]) | (s[:, 1] != s[:, 4])]
+            self.assertAlmostEqual(s[:, [2, 5]].min(), -0.1, 4)
+            cut = unary_union([LineString([r[:2], r[3:5]]) for r in s]
+                              ).buffer(wide / 2 - 0.002)
+            self.assertLess(
+                copper.buffer(-0.01).intersection(cut).area, 1e-4)
+            left = copper.buffer(max(clear, wide) - 0.03).intersection(
+                box(0, 0, 30, 20)).difference(copper.buffer(0.01))
+            self.assertLess(left.difference(cut).area, 0.01)
+            lengths.append(len(p.blocks))
+        self.assertEqual(lengths[0], lengths[1])  # already wider than asked
+        self.assertGreater(lengths[2], lengths[0] + 2)
+
+    def testClearingStopsBetweenCloseTracks(self):
+        from shapely.geometry import LineString, box
+        from cncstudio import passes
+        tracks = [box(0, 0, 10, 1), box(0, 1.3, 10, 2.3)]
+        rows = passes.rings(tracks, 0.14, 0.8)
+        cut = [LineString(p).buffer(0.0695) for r in rows for p in r]
+        for t in tracks:
+            self.assertLess(sum(t.intersection(c).area for c in cut), 1e-6)
+
+    def testTrialsBeforeMachining(self):
+        from cncstudio import trial
+        e, w = self.e, self.w
+        s = w.setup
+        self.connect()
+        e.home()
+        self.assertTrue(wait(lambda: e.homed and e.still()))
+        e.sendGCode("G90G21G53G0X-200Y-150Z-20")
+        self.assertTrue(wait(lambda: CNC.vars["mz"] == -20 and e.still()))
+        e.setZero("xyz")
+        self.assertTrue(wait(lambda: e.still() and CNC.vars["wz"] == 0))
+        self.openText("M3S7000\nG0Z3\nG0X10Y5\nG1Z-0.12F60\nG1X30Y5F200\n"
+                      "G1X20Y25\nG1X10Y5\nG0Z3\nG0X12Y9\nG1Z-2F60\nG0Z3\n"
+                      "M5\n")
+        # the rectangle has four corners, the shape three
+        self.assertEqual(len(trial.around(e.path)), 5)
+        self.assertEqual(sorted(trial.around(e.path, trial.SHAPE)[:-1]),
+                         [(10, 5), (20, 25), (30, 5)])
+        sent, real = [], e.submit
+
+        def spy(lines, **kw):
+            sent.append(list(lines))
+            real(lines, **kw)
+        e.submit = spy
+        low, turned = [], []
+
+        def look():
+            low.append((CNC.vars["wz"], CNC.vars["wx"], CNC.vars["wy"]))
+            turned.append(float(CNC.vars.get("curspindle") or 0))
+            return not e.running and e.still()
+        try:
+            for way in (0, 1):
+                low.clear()
+                turned.clear()
+                s.way.setCurrentIndex(way)
+                s.wayZ.setValue(2)
+                s.trace()
+                self.assertTrue(wait(lambda: e.running, 5))
+                self.assertTrue(wait(look, 40))
+                self.assertGreaterEqual(min(v[0] for v in low), 0)
+                self.assertEqual(max(turned), 0)
+                self.assertFalse([x for x in sent[-1] if x.startswith("M3")])
+            # the touch: as deep as the program, then home to X0 Y0
+            t = trial.Touch(e)
+            self.assertEqual(t.problem, "")
+            self.assertEqual((round(t.x, 3), round(t.y, 3),
+                              round(t.z, 3)), (10, 5, -0.12))
+            low.clear()
+            turned.clear()
+            t.run()
+            self.assertEqual(e.job, "touch")
+            self.assertTrue(wait(lambda: e.running, 5))
+            self.assertTrue(wait(look, 40))
+            # the lowest is too short to be seen here: the lines tell it
+            self.assertIn((10, 5), [v[1:] for v in low])
+            job = [x for job in sent for x in job if isinstance(x, str)
+                   and x[:2] in ("M3", "M5", "G0", "G1")]
+            self.assertEqual(job[-7:], [
+                "M3S7000", "G0X10.000Y5.000", "G0Z0.880", "G1Z-0.120F60",
+                "G0Z3.000", "M5", "G0X0Y0"])
+            self.assertTrue(wait(lambda: not e.spinning()))
+            self.assertEqual((CNC.vars["wx"], CNC.vars["wy"]), (0, 0))
+            self.assertGreater(CNC.vars["wz"], 1)
+        finally:
+            del e.submit
+        # Z0 a little lower: the same place reads higher
+        z = CNC.vars["wz"]
+        s.nudge(-0.02)
+        self.assertTrue(wait(lambda: e.still()
+                             and abs(CNC.vars["wz"] - z - 0.02) < 1e-3))
+        # a deep program only leaves a mark
+        self.openText("M3S7000\nG1X3Y3Z-4F60\nG1X9\nG0Z3\nM5\n")
+        self.assertAlmostEqual(trial.Touch(e).deep, -0.2)
+        self.openText("M3S7000\nG1X3Y3Z4F60\nG1X9\nM5\n")
+        self.assertNotEqual(trial.Touch(e).problem, "")
+        # out of the travel
+        self.openText("M3S7000\nG0Z3\nG0X900Y3\nG1Z-1F60\nG1X9\nG0Z3\nM5\n")
+        self.assertIn("X+", trial.Touch(e).problem)
+        s.trace()
+        self.assertTrue(self.failures)
+        self.failures.clear()
+
     def testUnitsAfterInches(self):
         e = self.e
         self.at(-200, -150, -20)

@@ -134,16 +134,19 @@ class Builder:
             (b.name(), b.enable, list(b)) for b in g.blocks
             if b.enable or b.operationTest("tab")], kind)
 
-    def build(self, files, engraver, depth, outliner, thickness, tabs):
+    def build(self, files, engraver, depth, outliner, thickness, tabs,
+              clear=0.0):
+        """clear: copper removed around the tracks, in mm. 0: one cut"""
         stock = CNC.vars["thickness"], CNC.vars["surface"]
         CNC.vars.update(thickness=thickness + 0.5, surface=0.0)
         try:
             return self._build(files, engraver, depth, outliner, thickness,
-                               tabs)
+                               tabs, clear)
         finally:
             CNC.vars.update(thickness=stock[0], surface=stock[1])
 
-    def _build(self, files, engraver, depth, outliner, thickness, tabs):
+    def _build(self, files, engraver, depth, outliner, thickness, tabs,
+               clear):
         lib = self.engine.library
         out = []
         if not files.get(COPPER):
@@ -155,7 +158,8 @@ class Builder:
         wide = cutters.width(engraver, depth)
         copper = blocksOf(files[COPPER], wide)
         self.measure(outline or [b for b in copper if "copper" in b.name()])
-        self.close([b for b in copper if "copper" in b.name()], wide)
+        tracks = self.close([b for b in copper if "copper" in b.name()],
+                            wide)
 
         # --- engraving: between the copper of the tracks
         self.load(copper, lambda b: "isolation" in b.name())
@@ -167,6 +171,17 @@ class Builder:
                  strategy="flat")
         out.append(self.take(T("Gravure des pistes", "Track engraving"),
                              engraver, COPPER))
+        if cuts(wide, clear) > 1 and tracks:
+            x0, y0, x1, y1 = self.box
+            rows = out[-1].blocks
+            # before the footer: it stops the spindle
+            i = next((i for i, b in enumerate(rows) if b[0] == "Footer"),
+                     len(rows))
+            rows[i:i] = widen(
+                tracks, wide, clear, depth, engraver,
+                (x1 - x0, y1 - y0) if outline else None)
+            self.load([])
+            self.engine.gcode.init()
 
         # --- drilling: a pass for each diameter
         if files.get(DRILL):
@@ -213,11 +228,12 @@ class Builder:
         """Tracks closer than the width engraved"""
         from . import fit
         if not copper:
-            return
+            return []
         self.load(copper)
         self.place()
-        self.bridges, least = fit.tooClose(
-            fit.shapes(self.engine, self.engine.editor.blocks), wide)
+        self.engine.refresh()  # where they are now
+        tracks = fit.shapes(self.engine, self.engine.editor.blocks)
+        self.bridges, least = fit.tooClose(tracks, wide)
         if self.bridges:
             self.notes.append(N(T(
                 f"{len(self.bridges)} endroit(s) où des pistes sont plus "
@@ -229,6 +245,7 @@ class Builder:
                 f"({least:.2f} mm) than the width engraved ({wide:.2f} mm): "
                 "they would stay joined. They are red in the view. Engrave "
                 "less deep or take a thinner bit.")))
+        return tracks
 
     # Slots: the largest cutter that goes in, the widest slots first
     def slots(self, slots, thickness):
@@ -297,6 +314,77 @@ class Builder:
         self.load(done)
         # tabs only hold the board, on the outside contour
         e.editor.blocks = [len(g.blocks) - 2]
+
+
+def cuts(wide, clear):
+    """Cuts side by side needed for a width, each over the one before"""
+    return 1 + max(0, math.ceil((clear - wide) / (0.7 * wide) - 0.01))
+
+
+def rings(tracks, wide, clear, board=None):
+    """Paths of the cutter that take the copper away around the tracks, up to
+    clear mm, beside the first cut. Each one runs at the same distance of all
+    the copper to keep: where two tracks are close, it stops instead of
+    touching the other one. A list of lists, the nearest first"""
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from . import fit
+    copper, r = fit.evenOdd(tracks), wide / 2
+
+    def lines(at):
+        g = copper.buffer(at, quad_segs=12).simplify(.004).boundary
+        if board:
+            g = g.intersection(box(0, 0, *board))
+        return g
+
+    def paths(g):
+        from shapely.ops import linemerge
+        g = linemerge(g) if g.geom_type == "MultiLineString" else g
+        return [list(q.coords) for q in getattr(g, "geoms", [g])
+                if q.geom_type == "LineString" and q.length > .01]
+    n = max(1, cuts(wide, clear) - 1)
+    step = (clear - wide) / n
+    at = [r + 0.005 + k * step for k in range(n + 1)]
+    out = [lines(a) for a in at]
+    done = unary_union([g.buffer(r) for g in out])
+    rows = [paths(g) for g in out[1:]]
+    # threads of copper left between two cuts that met: again, halfway
+    left = copper.buffer(clear - .01).difference(copper).difference(done)
+    left = [p for p in fit.parts(left.buffer(-.002)) if p.area > 1e-4]
+    if left:
+        zone = unary_union(left).buffer(r)
+        rows.append([p for a in at[:-1] for p in paths(
+            lines(a + step / 2).intersection(zone))])
+    return [row for row in rows if row]
+
+
+def widen(tracks, wide, clear, depth, c, board):
+    """Blocks of the other cuts around the tracks"""
+    down, cut = CNC.fmt("f", c["feedz"]), CNC.fmt("f", c["feed"])
+    out, here = [], (0.0, 0.0)
+    for k, row in enumerate(rings(tracks, wide, clear, board), 1):
+        lines, left = [], list(row)
+        while left:
+            def away(p):
+                ends = p if p[0] == p[-1] else (p[0], p[-1])
+                return min(math.dist(here, q) for q in ends)
+            i = min(range(len(left)), key=lambda i: away(left[i]))
+            p = left.pop(i)
+            if p[0] == p[-1]:
+                j = min(range(len(p) - 1), key=lambda j: math.dist(
+                    here, p[j]))
+                p = p[j:-1] + p[:j + 1]
+            elif math.dist(here, p[-1]) < math.dist(here, p[0]):
+                p = p[::-1]
+            lines += [CNC.zsafe(), CNC.grapid(x=p[0][0], y=p[0][1]),
+                      f"{CNC.gline(z=-depth)} {down}"]
+            lines += [CNC.gline(x=x, y=y) + (f" {cut}" if j == 0 else "")
+                      for j, (x, y) in enumerate(p[1:])]
+            here = p[-1]
+        out.append((N(T(f"Dégagement {k}", f"Clearing {k}")), True,
+                    [*lines, CNC.zsafe()]))
+    return out
 
 
 def chains(seg):

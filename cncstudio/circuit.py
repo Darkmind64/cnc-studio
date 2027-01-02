@@ -71,6 +71,16 @@ class CircuitTab(Panel):
         for w, key in ((self.depth, "pcbdepth"), (self.board, "pcbboard")):
             w.valueChanged.connect(
                 lambda v, key=key: Utils.setStr("Studio", key, str(v)))
+        self.clearing = number(Utils.getFloat("Studio", "pcbclear", 0.0), 0,
+                               5, 2, 0.1)
+        self.clearing.setSpecialValueText(T("Un seul trait", "One cut"))
+        self.clearing.setToolTip(T(
+            "Plus large : les pistes sont plus faciles à souder, la gravure "
+            "est plus longue. Les pistes voisines ne sont jamais entamées.",
+            "Wider: the tracks are easier to solder, engraving takes longer. "
+            "The tracks beside are never cut."))
+        self.clearing.valueChanged.connect(lambda v: (
+            Utils.setStr("Studio", "pcbclear", str(v)), self.showWidth()))
         self.tabs = QSpinBox()
         self.tabs.setRange(0, 20)
         self.tabs.setValue(4)
@@ -81,6 +91,9 @@ class CircuitTab(Panel):
             row((label(T("Gravure", "Engraving")), 1), (self.engraver, 2)),
             row((label(T("Profondeur de gravure", "Engraving depth")), 1),
                 self.depth),
+            row((label(T("Cuivre retiré autour des pistes",
+                         "Copper removed around the tracks")), 1),
+                self.clearing),
             self.wide,
             row((label(T("Découpe", "Cut-out")), 1), (self.outliner, 2)),
             row((label(T("Épaisseur de la plaque", "Board thickness")), 1),
@@ -136,10 +149,16 @@ class CircuitTab(Panel):
 
     def showWidth(self):
         c = self.engine.library.raw(self.engraver.currentText())
-        w = cutters.width(c, self.depth.value())
+        w, d = cutters.width(c, self.depth.value()), self.clearing.value()
+        n = passes.cuts(w, d)
+        more = (f". {n} traits par piste" if n > 1 else
+                ". Déjà plus large que la valeur demandée" if d else "",
+                f". {n} cuts for each track" if n > 1 else
+                ". Already wider than asked" if d else "")
         self.wide.setText(N(T(f"Largeur gravée à cette profondeur : "
-                              f"{w:.2f} mm",
-                              f"Width engraved at this depth: {w:.2f} mm")))
+                              f"{w:.2f} mm" + more[0],
+                              f"Width engraved at this depth: {w:.2f} mm"
+                              + more[1])))
 
     def refill(self):
         self.engraver.refill()
@@ -161,7 +180,8 @@ class CircuitTab(Panel):
                            self.depth.value(),
                            lib.cutter(self.outliner.currentText(),
                                       passes.BOARD),
-                           self.board.value(), self.tabs.value())
+                           self.board.value(), self.tabs.value(),
+                           self.clearing.value())
         except Exception as error:
             Utils.addException()
             lib.apply()

@@ -6,7 +6,8 @@ Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur d
 
 - Trois modes : Préparer, Régler, Usiner. Thème sombre ou clair, en français et en anglais.
 - Plus de 50 outils (contour, poche, perçage, texte, engrenage...) avec recherche et aperçu avant de garder le résultat.
-- Circuits imprimés depuis un dossier KiCad : un passage par fraise, avec relief de la plaque.
+- Circuits imprimés depuis un dossier KiCad : un passage par fraise, avec relief de la plaque. Largeur de cuivre retirée autour des pistes au choix, sans toucher les voisines.
+- Essais avant l'usinage : tour du tracé broche arrêtée, toucher au premier point gravé broche en marche.
 - Interface tactile pour petits écrans (800 × 600, 1024 × 768), avec pavé numérique et clavier à l'écran. Bouton ou touche F11 pour passer de l'une à l'autre.
 - Mise à jour depuis le logiciel : il cherche une nouvelle version sur GitHub une fois par jour (désactivable dans les réglages) et l'installe en un clic.
 - Rectangle, ligne et arc usinés à la profondeur voulue, broche commandée à la main, limites logicielles de GRBL activables depuis les réglages.
@@ -29,7 +30,7 @@ Seul GRBL 1.1 est testé. Les autres contrôleurs de bCNC sont proposés sans ga
 
 ## In English
 
-A modern interface for small GRBL CNC machines on the engine of bCNC: three modes (Prepare, Set up, Machine), searchable CAM tools with preview, printed circuits from KiCad in one pass per cutter, checks before the start, machine and cutter libraries, a touch interface for small screens (F11), and a simulated machine. **Trial version, mostly tested on a simulated machine, trials on a Genmitsu Cubiko under way.** Get the installer or the portable version from the [Releases](https://github.com/Darkmind64/cnc-studio/releases), or run `python -m cncstudio` from source.
+A modern interface for small GRBL CNC machines on the engine of bCNC: three modes (Prepare, Set up, Machine), searchable CAM tools with preview, printed circuits from KiCad in one pass per cutter, wider clearing around the tracks, trials (way around the work, test touch) and checks before the start, machine and cutter libraries, a touch interface for small screens (F11), and a simulated machine. **Trial version, mostly tested on a simulated machine, trials on a Genmitsu Cubiko under way.** Get the installer or the portable version from the [Releases](https://github.com/Darkmind64/cnc-studio/releases), or run `python -m cncstudio` from source.
 
 ## Développement
 
