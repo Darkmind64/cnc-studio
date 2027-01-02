@@ -84,7 +84,7 @@ function FindWindowEx(Parent, After: HWND; Name, Title: UINT_PTR): HWND;
   external 'FindWindowExW@user32.dll stdcall';
 function GetWindowThreadProcessId(Wnd: HWND; var Pid: DWORD): DWORD;
   external 'GetWindowThreadProcessId@user32.dll stdcall';
-function IsWindowVisible(Wnd: HWND): BOOL;
+function IsWindowVisible(Wnd: HWND): Integer;
   external 'IsWindowVisible@user32.dll stdcall';
 
 function Old(Name: String): String;
@@ -136,26 +136,28 @@ end;
 // closed but stuck: ended
 function StillOpen: Boolean;
 var
-  Rows, P: Variant;
+  Service, Rows, P: Variant;
   I: Integer;
   Wnd: HWND;
-  Pid: DWORD;
+  Pid, Id: DWORD;
   Seen: Boolean;
 begin
   Result := False;
   try
-    Rows := CreateOleObject('WbemScripting.SWbemLocator').ConnectServer(
-      '.', 'root\CIMV2').ExecQuery('SELECT * FROM Win32_Process WHERE ' +
+    Service := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Service.ConnectServer('.', 'root\CIMV2');
+    Rows := Service.ExecQuery('SELECT * FROM Win32_Process WHERE ' +
       'Name = "{#App}.exe"');
     for I := 0 to Rows.Count - 1 do begin
       P := Rows.ItemIndex(I);
       if VarIsNull(P.ExecutablePath) then Continue;
       if CompareText(P.ExecutablePath, Old('{#App}.exe')) <> 0 then Continue;
       Seen := False;
+      Id := P.ProcessId;
       Wnd := FindWindowEx(0, 0, 0, 0);
       while (Wnd <> 0) and not Seen do begin
         GetWindowThreadProcessId(Wnd, Pid);
-        Seen := (Pid = DWORD(P.ProcessId)) and IsWindowVisible(Wnd);
+        Seen := (Pid = Id) and (IsWindowVisible(Wnd) <> 0);
         Wnd := FindWindowEx(0, Wnd, 0, 0);
       end;
       if Seen then begin
