@@ -14,6 +14,7 @@ Interface moderne pour piloter une petite CNC sous GRBL, fondée sur le moteur d
 - Reprise d'un programme interrompu, centre de pièce, positions mémorisées, boutons personnalisés, alertes sonores.
 - Suivi de l'usinage depuis un téléphone du même réseau, en lecture seule (désactivé par défaut).
 - Contrôle avant démarrage : course, zéro pièce, avance, broche, position perdue, commandes inconnues. Vérification du programme par la machine elle-même, sans bouger.
+- Circuit imprimé : le dessin suit les réglages et montre le cuivre qui restera.
 - Catalogue de plus de 500 fraises et forets dessinés à partir de leurs cotes.
 - Aperçu de la pièce finie en 3D, vitesses par matière, temps d'usinage de chaque fraise.
 - Genmitsu Cubiko : capot, arrêt d'urgence et éclairage reconnus.

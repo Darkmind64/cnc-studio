@@ -2347,6 +2347,88 @@ class Studio(unittest.TestCase):
         self.assertEqual(lengths[0], lengths[1])  # already wider than asked
         self.assertGreater(lengths[2], lengths[0] + 2)
 
+    def testCircuitFollowsItsSettings(self):
+        """Drawing, colours and copper follow a change, without a click"""
+        from cncstudio import passes
+        e, c, v = self.e, self.w.prepare.circuit, self.w.view
+        c.clearing.setValue(0)
+        c.openFolder(os.path.join(HERE, "board"))
+        self.assertEqual(c.passes, [])
+        c.make()
+        try:
+            def extra():
+                return [b.name() for b in e.gcode.blocks
+                        if passes.added(b.name())]
+            self.assertEqual(extra(), [])
+            self.assertTrue(v.copper)
+            self.assertFalse(self.w.bCopper.isHidden())
+            track, other = v.copper
+            self.assertLess(track.intersection(other).area, 1e-6)
+            # one cut, 0.14 mm wide, all around each track
+            gone = 30 * 20 - 6 * 4 - track.area - other.area
+            self.assertAlmostEqual(gone / track.length, .135, delta=.01)
+            self.assertEqual([k[0] for k in v.key()], ["copper", "copper"])
+            # wider: only the engraving is made again, the rest stays done
+            c.passes[1].done = True
+            rest = c.passes[1:]
+            c.clearing.setValue(.5)
+            self.assertTrue(wait(extra, 10))
+            self.assertEqual(c.passes[1:], rest)
+            # the time a cutter was used is not a setting
+            e.library.raw(c.engraver.currentText())["used"] = 12.5
+            self.assertEqual(c.settings(), c.made)
+            self.assertLess(v.copper[1].area, other.area - 5)
+            self.assertEqual([k[0] for k in v.key()],
+                             ["cut", "extra", "copper", "copper"])
+            v.grabFramebuffer()
+            self.assertGreater(v.vbo["copper"][1], 50)
+            v._buffers()
+            self.assertFalse(e.gcode.isModified())
+            # the option, kept for the next time
+            self.w.bCopper.click()
+            self.assertFalse(v.showCopper)
+            self.assertFalse(Utils.getBool("Studio", "showcopper", True))
+            self.assertEqual(len(v.key()), 2)
+            self.w.bCopper.click()
+            # the other passes: the engraving is kept
+            first = c.passes[0]
+            c.tabs.setValue(2)
+            self.assertTrue(wait(lambda: c.made[1][-1] == 2, 10))
+            self.assertIs(c.passes[0], first)
+            self.assertTrue(c.passes[1].done)
+            self.assertIs(c.active, first)
+            # back to one cut: the added ones go
+            c.clearing.setValue(0)
+            self.assertTrue(wait(lambda: not extra(), 10))
+            # changed by hand: nothing is replaced without asking
+            e.editor.blocks = [1]
+            e.gcode.addUndo(e.gcode.setBlockLinesUndo(1, ["G1X1F100"]))
+            e.refresh()
+            c.clearing.setValue(.4)
+            self.assertTrue(wait(lambda: c.stale, 10))
+            self.assertEqual(list(e.gcode.blocks[1]), ["G1X1F100"])
+            # settings that can't be used: what was there stays
+            c.load(c.passes[1], keep=False)
+            c.passes[0].edited = False
+            old, c.files[passes.COPPER] = c.files[passes.COPPER], "none.gbr"
+            c.changed()
+            self.assertTrue(wait(lambda: "none.gbr" in c.stale
+                                 or c.stale.startswith(T(
+                                     "Réglages impossibles",
+                                     "These settings")), 10))
+            self.assertGreater(len(c.passes), 2)
+            self.assertGreater(len(e.path.seg), 0)
+            c.files[passes.COPPER] = old
+        finally:
+            c.later.stop()
+            e.gcode.resetModified()
+            c.clearing.setValue(0)
+            c.tabs.setValue(4)
+            c.closed()
+        self.assertIsNone(v.copper)
+        self.assertTrue(self.w.bCopper.isHidden())
+        self.assertEqual(v.key(), [])
+
     def testClearingStopsBetweenCloseTracks(self):
         from shapely.geometry import LineString, box
         from cncstudio import passes

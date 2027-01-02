@@ -864,6 +864,18 @@ class Window(QMainWindow):
         lay.addWidget(button(T("Ajuster", "Fit"), self.view.fit, icon="fit",
                              flat=True))
         lay.addStretch(1)
+        self.bCopper = button(T("Cuivre", "Copper"), lambda:
+                              self.view.setShowCopper(
+                                  self.bCopper.isChecked()), flat=True,
+                              checkable=True, tip=T(
+                                  "Montrer les pistes et le cuivre qui reste "
+                                  "sur la plaque", "Show the tracks and the "
+                                  "copper left on the board"))
+        self.bCopper.setChecked(self.view.showCopper)
+        self.bCopper.hide()
+        self.view.copperChanged.connect(lambda: self.bCopper.setVisible(
+            bool(self.view.copper)))
+        lay.addWidget(self.bCopper)
         self.bPart = button(T("Pièce finie", "Finished part"),
                             lambda: self.view.setFinished(
                                 self.bPart.isChecked()), flat=True,

@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Printed circuit: one program for each cutter, from the files of KiCad."""
+import copy
 import math
 import os
 import re
 
-import fileformats
+import fileformats.gerber
 from CNC import CNC
 from GCode import Block
 
@@ -54,12 +55,26 @@ def drills(folder, first=""):
     return [os.path.join(folder, n) for n in (name, more) if n]
 
 
+CLEARING = "Dégagement", "Clearing"  # blocks of the cuts added
+
+
+def added(name):
+    """A block of the cuts beside the first one"""
+    return name.startswith(CLEARING)
+
+
 def blocksOf(filename, diameter):
     """Blocks a file gives, without header and footer"""
     from GCode import GCode
     part = GCode()
     CNC.vars["diameter"] = diameter
-    fileformats.find(filename, "import").load(part, filename)
+    # the cut halfway between the tracks is not used here, and is slow
+    gerber = fileformats.gerber
+    voronoi, gerber.voronoiPaths = gerber.voronoiPaths, lambda *_a, **_k: []
+    try:
+        fileformats.find(filename, "import").load(part, filename)
+    finally:
+        gerber.voronoiPaths = voronoi
     return [b for b in part.blocks if b.name() not in ("Header", "Footer")]
 
 
@@ -67,6 +82,7 @@ class Pass:
     def __init__(self, title, cutter, blocks, kind):
         self.title, self.cutter, self.kind = title, cutter, kind
         self.blocks = blocks  # (name, enabled, lines)
+        self.edited = False  # by hand
         self.done = False
 
 
@@ -77,8 +93,10 @@ class Builder:
     def __init__(self, engine, back=False):
         self.engine, self.back = engine, back
         self.box = None
-        self.notes = []
+        self.warned = []  # about the engraving
+        self.notes = []  # about the other passes
         self.bridges = []  # zones where two tracks stay joined
+        self.copper = None  # (tracks, other copper left on the board)
 
     # Board corner at X0 Y0, turned over for the back side
     def place(self):
@@ -135,18 +153,19 @@ class Builder:
             if b.enable or b.operationTest("tab")], kind)
 
     def build(self, files, engraver, depth, outliner, thickness, tabs,
-              clear=0.0):
-        """clear: copper removed around the tracks, in mm. 0: one cut"""
+              clear=0.0, engraving=True, rest=True):
+        """clear: copper removed around the tracks, in mm. 0: one cut.
+        engraving, rest: what to make, the engraving is always the first"""
         stock = CNC.vars["thickness"], CNC.vars["surface"]
         CNC.vars.update(thickness=thickness + 0.5, surface=0.0)
         try:
             return self._build(files, engraver, depth, outliner, thickness,
-                               tabs, clear)
+                               tabs, clear, engraving, rest)
         finally:
             CNC.vars.update(thickness=stock[0], surface=stock[1])
 
     def _build(self, files, engraver, depth, outliner, thickness, tabs,
-               clear):
+               clear, engraving, rest):
         lib = self.engine.library
         out = []
         if not files.get(COPPER):
@@ -158,10 +177,28 @@ class Builder:
         wide = cutters.width(engraver, depth)
         copper = blocksOf(files[COPPER], wide)
         self.measure(outline or [b for b in copper if "copper" in b.name()])
+        if engraving:
+            out.append(self.engrave(copper, outline, engraver, depth, wide,
+                                    clear))
+        if rest:
+            out += self.others(files, outline, outliner, thickness, tabs)
+        lib.apply()
+        return out
+
+    # --- engraving: between the copper of the tracks
+    def engrave(self, copper, outline, engraver, depth, wide, clear):
         tracks = self.close([b for b in copper if "copper" in b.name()],
                             wide)
-
-        # --- engraving: between the copper of the tracks
+        board = None
+        if outline:
+            from . import fit
+            # moved in place: the cut-out moves its own later
+            self.load(copy.deepcopy(outline))
+            self.place()
+            self.engine.refresh()
+            board = fit.evenOdd(fit.shapes(self.engine,
+                                           self.engine.editor.blocks))
+        self.copper = left(tracks, wide, clear, board)
         self.load(copper, lambda b: "isolation" in b.name())
         if not self.engine.editor.blocks:
             raise ValueError(T("Aucune isolation trouvée dans ce fichier.",
@@ -169,11 +206,11 @@ class Builder:
         self.place()
         self.run("Cut", surface=0.0, depth=-depth, stepz=depth,
                  strategy="flat")
-        out.append(self.take(T("Gravure des pistes", "Track engraving"),
-                             engraver, COPPER))
+        made = self.take(T("Gravure des pistes", "Track engraving"),
+                         engraver, COPPER)
         if cuts(wide, clear) > 1 and tracks:
             x0, y0, x1, y1 = self.box
-            rows = out[-1].blocks
+            rows = made.blocks
             # before the footer: it stops the spindle
             i = next((i for i, b in enumerate(rows) if b[0] == "Footer"),
                      len(rows))
@@ -182,7 +219,10 @@ class Builder:
                 (x1 - x0, y1 - y0) if outline else None)
             self.load([])
             self.engine.gcode.init()
+        return made
 
+    def others(self, files, outline, outliner, thickness, tabs):
+        lib, out = self.engine.library, []
         # --- drilling: a pass for each diameter
         if files.get(DRILL):
             slots, holes = [], {}
@@ -221,7 +261,6 @@ class Builder:
                      islandsLeave=1, islandsSelectedOnly=0)
             out.append(self.take(T("Découpe de la carte", "Board cut-out"),
                                  outliner, OUTLINE))
-        lib.apply()
         return out
 
     def close(self, copper, wide):
@@ -235,7 +274,7 @@ class Builder:
         tracks = fit.shapes(self.engine, self.engine.editor.blocks)
         self.bridges, least = fit.tooClose(tracks, wide)
         if self.bridges:
-            self.notes.append(N(T(
+            self.warned.append(N(T(
                 f"{len(self.bridges)} endroit(s) où des pistes sont plus "
                 f"proches ({least:.2f} mm) que la largeur gravée "
                 f"({wide:.2f} mm) : elles resteraient reliées. Ils sont en "
@@ -321,6 +360,24 @@ def cuts(wide, clear):
     return 1 + max(0, math.ceil((clear - wide) / (0.7 * wide) - 0.01))
 
 
+def left(tracks, wide, clear, board=None):
+    """Copper of the tracks, and the rest of it the engraving leaves"""
+    from shapely.geometry import box
+
+    from . import fit
+    copper = fit.evenOdd(tracks)
+    if copper.is_empty:
+        return None
+    first = copper.buffer(wide / 2)
+    gone = first.boundary.buffer(wide / 2)
+    far = max(clear, wide)
+    if far > wide:
+        gone = gone.union(copper.buffer(far).difference(first))
+    if board is None or board.is_empty:
+        board = box(*copper.buffer(far + 2).bounds)
+    return copper, board.difference(gone).difference(copper)
+
+
 def rings(tracks, wide, clear, board=None):
     """Paths of the cutter that take the copper away around the tracks, up to
     clear mm, beside the first cut. Each one runs at the same distance of all
@@ -382,7 +439,7 @@ def widen(tracks, wide, clear, depth, c, board):
             lines += [CNC.gline(x=x, y=y) + (f" {cut}" if j == 0 else "")
                       for j, (x, y) in enumerate(p[1:])]
             here = p[-1]
-        out.append((N(T(f"Dégagement {k}", f"Clearing {k}")), True,
+        out.append((N(f"{T(*CLEARING)} {k}"), True,
                     [*lines, CNC.zsafe()]))
     return out
 
@@ -453,4 +510,6 @@ def show(engine, p):
 
 def keep(engine, p):
     """Keeps the changes made to a pass"""
-    p.blocks = [(b.name(), b.enable, list(b)) for b in engine.gcode.blocks]
+    now = [(b.name(), b.enable, list(b)) for b in engine.gcode.blocks]
+    p.edited = p.edited or now != p.blocks
+    p.blocks = now

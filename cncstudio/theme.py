@@ -10,13 +10,14 @@ DARK = dict(bg="#12161c", panel="#1a2028", raised="#242c36", hover="#2e3844",
             line="#333d4a", text="#eef2f6", soft="#a3afbd", accent="#4cc2ff",
             onaccent="#04202f", go="#1f8a4c", stop="#d5202f", warn="#ffb454",
             bad="#ff6b74", good="#35c27a", grid="#27303b", cut="#4cc2ff",
-            done="#35c27a", rapid="#5a6778", tool="#ffb454", select="#ffffff")
+            done="#35c27a", rapid="#5a6778", tool="#ffb454", select="#ffffff",
+            extra="#e07bff", copper="#c8793f")
 LIGHT = dict(bg="#eef1f4", panel="#ffffff", raised="#e7ebf0", hover="#d9e0e7",
              line="#c5ced8", text="#17202a", soft="#52606e", accent="#0069a8",
              onaccent="#ffffff", go="#1c7a44", stop="#c81e2c", warn="#9a5200",
              bad="#c01f2b", good="#1b7f4a", grid="#d3dae1", cut="#0069a8",
              done="#1b7f4a", rapid="#a5b0bc", tool="#d97706",
-             select="#111111")
+             select="#111111", extra="#9a2fc0", copper="#c98a58")
 colors = dict(DARK)
 
 ICONS = {

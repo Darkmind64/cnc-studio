@@ -10,9 +10,10 @@ from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 from PySide6.QtWidgets import QWidget
 
+import Utils
 from CNC import CNC
 
-from . import solid, touch
+from . import passes, solid, touch
 from .i18n import N, T
 from .theme import colors
 from .toolpath import CUT, RAPID, travel
@@ -29,6 +30,16 @@ def rgba(name, alpha=1.0):
     return [q.redF(), q.greenF(), q.blueF(), alpha]
 
 
+def flat(shape, color):
+    """Triangles of a shape with holes, at the surface"""
+    import shapely
+    g = shapely.constrained_delaunay_triangles(shape)
+    at = shapely.get_coordinates(g).reshape(-1, 4, 2)[:, :3].reshape(-1, 2)
+    out = np.zeros((len(at), 7), np.float32)
+    out[:, :2], out[:, 3:] = at, color
+    return out
+
+
 class Overlay(QWidget):
     """Tool, axis names and hint, drawn over the OpenGL view"""
 
@@ -42,6 +53,7 @@ class Overlay(QWidget):
 
 
 class View3D(QOpenGLWidget):
+    copperChanged = Signal()
     shown = Signal()  # the finished part is drawn, or left
     VIEWS = {"3d": (-45.0, 35.0), "top": (0.0, 90.0), "front": (0.0, 0.0),
              "right": (90.0, 0.0)}
@@ -67,10 +79,13 @@ class View3D(QOpenGLWidget):
         self.mark = None  # where an interrupted program starts again
         self.fingers = None  # middle and spread of two fingers
         self.setAttribute(Qt.WidgetAttribute.WA_AcceptTouchEvents)
+        self.copper = None   # tracks and other copper of a circuit
+        self.showCopper = Utils.getBool("Studio", "showcopper", True)
         self.zones = {}  # name: polygons in red, at the surface
         self.finished = False  # the finished part in place of the paths
         self.stock = None    # what is drawn, None while it is computed
         self.fresh = self.framed = False
+        self.fresh_ = False  # the copper has to be sent to the card
         self.work, self.old = None, []
         self.part = 0.0
         self.later = QTimer(self)
@@ -97,6 +112,42 @@ class View3D(QOpenGLWidget):
         if polygons or self.zones.get(name):
             self.zones[name] = list(polygons)
             self.over.update()
+
+    def setCopper(self, copper):
+        """(tracks, other copper left), or None"""
+        if copper is not self.copper:
+            self.copper = copper
+            self.fresh_ = True
+            self.copperChanged.emit()
+            self.reload()
+
+    def setShowCopper(self, on):
+        self.showCopper = on
+        Utils.setBool("Studio", "showcopper", on)
+        self.update()
+
+    def _copper(self):
+        if self.fresh_:
+            self.fresh_ = False
+            rows = [flat(g, rgba("copper", a)) for g, a in zip(
+                self.copper, (.85, .30))]
+            self._upload("copper", np.concatenate(rows))
+        self._draw("copper", GL.GL_TRIANGLES)
+
+    def key(self):
+        """Colours of the view and what they mean, for a circuit"""
+        if not self.copper or self.finished:
+            return []
+        out = []
+        blocks = self.engine.gcode.blocks
+        if any(passes.added(b.name()) for b in blocks):
+            out += [("cut", 1, T("Premier trait", "First cut")),
+                    ("extra", 1, T("Traits ajoutés", "Added cuts"))]
+        if self.showCopper:
+            out += [("copper", .85, T("Pistes", "Tracks")),
+                    ("copper", .30, T("Autre cuivre restant",
+                                      "Other copper left"))]
+        return out
 
     # --- finished part -----------------------------------------------------
     def setFinished(self, on):
@@ -146,7 +197,6 @@ class View3D(QOpenGLWidget):
     def thickness(self):
         circuit = self.engine.passCutter
         if circuit:
-            import Utils
             return Utils.getFloat("Studio", "pcbboard", 1.6)
         return max(float(CNC.vars["thickness"]), .05)
 
@@ -247,6 +297,10 @@ class View3D(QOpenGLWidget):
         n = len(p.seg)
         col = np.empty((n, 4), np.float32)
         col[:] = rgba("cut")
+        extra = [i for i, b in enumerate(self.engine.gcode.blocks)
+                 if passes.added(b.name())]
+        if extra:
+            col[np.isin(p.owner[:, 0], extra)] = rgba("extra")
         col[p.kind == RAPID] = rgba("rapid", 0.55)
         sel = np.isin(p.owner[:, 0], self.engine.editor.blocks)
         if len(self.engine.gcode.blocks) > 3 and sel.any() and not sel.all():
@@ -396,7 +450,7 @@ class View3D(QOpenGLWidget):
     # --- drawing -----------------------------------------------------------
     def initializeGL(self):
         self.vbo = {}
-        self.dirty = self.fresh = True
+        self.dirty = self.fresh = self.fresh_ = True
         prog = GL.glCreateProgram()
         for kind, src in ((GL.GL_VERTEX_SHADER, VERT),
                           (GL.GL_FRAGMENT_SHADER, FRAG)):
@@ -525,6 +579,8 @@ class View3D(QOpenGLWidget):
         if self.finished and self.stock and self.stock.index is not None:
             self._solid()
         else:
+            if self.copper and self.showCopper:
+                self._copper()
             self._draw("path", GL.GL_LINES, 1.8 * ratio)
         GL.glDisableVertexAttribArray(0)
         GL.glDisableVertexAttribArray(1)
@@ -544,6 +600,24 @@ class View3D(QOpenGLWidget):
                 p.drawPolygon(QPolygonF([
                     self.project((x, y, 0))
                     for x, y in list(g.exterior.coords)[:400]]))
+        y, rows = 14, self.key()
+        if rows:
+            q = QColor(colors["bg"])
+            q.setAlphaF(.8)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(q)
+            p.drawRoundedRect(6, 6, 48 + max(
+                p.fontMetrics().horizontalAdvance(r[2]) for r in rows),
+                10 + 20 * len(rows), 6, 6)
+        for color, alpha, text in rows:
+            q = QColor(colors[color])
+            q.setAlphaF(alpha)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(q)
+            p.drawRoundedRect(14, y, 18, 12, 2, 2)
+            p.setPen(QColor(colors["text"]))
+            p.drawText(QPointF(40, y + 11), text)
+            y += 20
         # tool, constant size on screen
         w = CNC.vars
         at = self.project((w["wx"], w["wy"], w["wz"]))
